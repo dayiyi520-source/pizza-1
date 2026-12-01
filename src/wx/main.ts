@@ -77,6 +77,18 @@ function boot(): void {
     game.start();
     console.log(TAG, 'loop started');
 
+    // 广告位就绪状态（延迟打印，等激励视频组件完成首次 onLoad）
+    const currentAdapter = adapter;
+    setTimeout(() => {
+      console.log(
+        TAG,
+        'ads ready',
+        `revive=${currentAdapter.isRewardedAdReady('revive')}`,
+        `double=${currentAdapter.isRewardedAdReady('double_score')}`,
+        `booster=${currentAdapter.isRewardedAdReady('booster_shield')}`,
+      );
+    }, 1500);
+
     const scope = globalScope();
     scope.__PIZZA__ = game;
     scope.__PIZZA_ADAPTER__ = adapter;

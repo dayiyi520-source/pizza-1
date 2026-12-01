@@ -29,6 +29,9 @@ export type RewardedUnitKey = keyof typeof WX_AD_UNITS.rewarded;
 
 export const AD_PLACEHOLDER_PREFIX = 'adunit-REPLACE';
 
+/** 广告调试日志（Console 里以 [pizza][ad] 开头）。接入期保持 true，正式上线后可改 false。 */
+export const AD_DEBUG = true;
+
 /** 广告频控参数（可后续接入远端配置 / A/B）。 */
 export const AD_RULES = {
   /** 激励视频单点位每日上限（微信侧另有更严格的上限，这里只是本地保护） */

@@ -11,7 +11,7 @@
  * 对外四态：rewarded / cancelled / unavailable / error，调用方只有 rewarded 才发奖。
  */
 
-import { AD_PLACEHOLDER_PREFIX, AD_RULES, RewardedUnitKey, WX_AD_UNITS } from './wxConfig';
+import { AD_DEBUG, AD_PLACEHOLDER_PREFIX, AD_RULES, RewardedUnitKey, WX_AD_UNITS } from './wxConfig';
 
 export type AdResult = 'rewarded' | 'cancelled' | 'unavailable' | 'error';
 
@@ -100,6 +100,10 @@ export interface AdDebugState {
 }
 
 export class AdService {
+  private log(...args: unknown[]): void {
+    if (AD_DEBUG) console.log('[pizza][ad]', ...args);
+  }
+
   private readonly isWeChat: boolean;
   private readonly storage: AdStorage;
   private readonly now: () => number;
@@ -161,10 +165,15 @@ export class AdService {
     const unit = PLACEMENT_TO_UNIT[placement];
     if (!this.unitConfigured(unit)) {
       this.warnUnconfigured();
+      this.log('rewarded unavailable: adUnitId 未配置', placement, unit);
       return 'unavailable';
     }
     const today = this.rolloverIfNeeded();
-    if ((today.rewarded[unit] ?? 0) >= AD_RULES.rewardedDailyCap) return 'unavailable';
+    if ((today.rewarded[unit] ?? 0) >= AD_RULES.rewardedDailyCap) {
+      this.log('rewarded unavailable: 达到本地每日上限', unit, today.rewarded[unit]);
+      return 'unavailable';
+    }
+    this.log('rewarded start', placement, unit, 'ready=', this.rewardedReady.get(unit) === true);
 
     const ad = this.getRewardedAd(unit);
     if (!ad) return 'unavailable';
@@ -195,6 +204,7 @@ export class AdService {
       fresh.lastAdAt = this.now();
       this.saveCounters();
     }
+    this.log('rewarded result', unit, result);
     return result;
   }
 
@@ -226,6 +236,7 @@ export class AdService {
           return;
         }
       }
+      this.log('interstitial show', _scene);
       await withTimeout(ad.show(), 8_000);
       const fresh = this.rolloverIfNeeded();
       fresh.interstitials += 1;
@@ -233,8 +244,9 @@ export class AdService {
       fresh.lastAdAt = now;
       this.saveCounters();
       this.interstitialReady = false; // 关闭后微信会自动拉取下一条，等待 onLoad
-    } catch {
+    } catch (err) {
       // 2001/2002/2003 等频控错误：静默降级，不打断玩家
+      this.log('interstitial skipped', err);
     } finally {
       this.busy = false;
     }
@@ -290,11 +302,14 @@ export class AdService {
       const ad = wx.createRewardedVideoAd({ adUnitId: WX_AD_UNITS.rewarded[unit] });
       ad.onLoad(() => {
         this.rewardedReady.set(unit, true);
+        this.log('rewarded loaded', unit);
       });
-      ad.onError(() => {
+      ad.onError((err) => {
         this.rewardedReady.set(unit, false);
+        this.log('rewarded error', unit, err);
       });
       ad.onClose((res) => {
+        this.log('rewarded close', unit, 'ended=', res ? res.isEnded === true : 'unknown');
         const resolver = this.pendingClose;
         this.pendingClose = null;
         resolver?.(res);
@@ -314,9 +329,11 @@ export class AdService {
       const ad = wx.createInterstitialAd({ adUnitId: WX_AD_UNITS.interstitial });
       ad.onLoad(() => {
         this.interstitialReady = true;
+        this.log('interstitial loaded');
       });
-      ad.onError(() => {
+      ad.onError((err) => {
         this.interstitialReady = false;
+        this.log('interstitial error', err);
       });
       this.interstitial = ad;
       return ad;
