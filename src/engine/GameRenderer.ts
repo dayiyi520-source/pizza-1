@@ -1,0 +1,4078 @@
+/**
+ * GameRenderer.ts
+ * 单 Canvas 全场景渲染器：
+ * 还原温馨烛光意式餐厅氛围（护墙板木纹、暖光吊灯、摇曳烛台、餐桌旗帜、无机械爪悬浮披萨与下落速度线），
+ * 随海拔攀升平滑演进至城市屋顶、流云与璀璨星空；绘制逐块局部倾角摇晃、完美金色光环与连击星爆徽章、
+ * 以及全套零 DOM 的精致玻璃描金主界面、闯关选关、图鉴、趣味工坊、挑战码键盘、排行榜与结算弹窗。
+ */
+
+import { IPlatformAdapter, LOGICAL_HEIGHT, LOGICAL_WIDTH, TouchPoint } from '../platform/PlatformAdapter';
+import {
+  CanvasUIManager,
+  drawFittedText,
+  drawOutlinedText,
+  drawStarIcon,
+  drawWrappedText,
+  roundRectPath,
+} from './CanvasUI';
+import {
+  BoosterType,
+  CAMPAIGN_STAGES,
+  CRITICAL_TILT_RAD,
+  DEFAULT_PHYSICS,
+  GameCore,
+  GlazeRing,
+  MAX_BOOSTER_STOCK,
+  PLATTER_WORLD_Y,
+  STACK_STEP_Y,
+  STAGE_CHAPTERS,
+  StarburstBadge,
+  WORLD_CENTER_X,
+} from './GameCore';
+import { ANCHOR_FLAVOR_INDEX, PIZZA_FLAVORS, ResourceManager } from './ResourceManager';
+
+const KEYPAD_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
+
+export class GameRenderer {
+  private platform: IPlatformAdapter;
+  private core: GameCore;
+  private resources: ResourceManager;
+  public readonly ui: CanvasUIManager;
+
+  private lastSliderSoundTime = 0;
+
+  /** 以设计区 + 四周 bleed 铺满全屏（用于弹窗遮罩/背景，避免安全区外露出黑边）。 */
+  private fillViewport(ctx: CanvasRenderingContext2D, color: string): void {
+    const v = this.platform.getViewport();
+    ctx.fillStyle = color;
+    ctx.fillRect(
+      -v.bleedLeft,
+      -v.bleedTop,
+      LOGICAL_WIDTH + v.bleedLeft + v.bleedRight,
+      LOGICAL_HEIGHT + v.bleedTop + v.bleedBottom,
+    );
+  }
+
+  constructor(platform: IPlatformAdapter, core: GameCore, resources: ResourceManager) {
+    this.platform = platform;
+    this.core = core;
+    this.resources = resources;
+    this.ui = new CanvasUIManager();
+  }
+
+  public handleTouchStart(pt: TouchPoint): void {
+    const consumed = this.ui.handleTouchStart(pt);
+    if (consumed || this.core.adModal?.active) return;
+
+    if (this.core.state === 'PLAYING' && pt.y > 72) {
+      this.core.triggerDrop();
+    }
+  }
+
+  public handleTouchMove(pt: TouchPoint): void {
+    this.ui.handleTouchMove(pt);
+  }
+
+  public handleTouchEnd(pt: TouchPoint): void {
+    this.ui.handleTouchEnd(pt);
+  }
+
+  public render(): void {
+    const { ctx } = this.platform.getCanvas();
+    this.ui.beginFrame();
+
+    ctx.save();
+
+    if (this.core.shakeTime > 0 && !this.core.reducedMotion) {
+      const mag = this.core.shakeMagnitude * (this.core.shakeTime / 0.25);
+      const sx = (Math.random() - 0.5) * 2 * mag;
+      const sy = (Math.random() - 0.5) * 2 * mag;
+      ctx.translate(sx, sy);
+    }
+
+    this.drawBackdrop(ctx);
+    this.drawWorld(ctx);
+
+    switch (this.core.state) {
+      case 'TITLE':
+        this.drawTitleScreen(ctx);
+        break;
+      case 'STAGE_SELECT':
+        this.drawStageSelectScreen(ctx);
+        break;
+      case 'SUPPLY':
+        this.drawTitleScreen(ctx);
+        this.drawSupplyModal(ctx);
+        break;
+      case 'CATALOG':
+        this.drawCatalogScreen(ctx);
+        break;
+      case 'PLAYING':
+        this.drawPlayingHUD(ctx);
+        break;
+      case 'PAUSED':
+        this.drawPlayingHUD(ctx);
+        this.drawPauseModal(ctx);
+        break;
+      case 'HOW_TO_PLAY':
+        if (this.core.howToPlayReturnState === 'TITLE') {
+          this.drawTitleScreen(ctx);
+        } else {
+          this.drawPlayingHUD(ctx);
+        }
+        this.drawHowToPlayModal(ctx);
+        break;
+      case 'ROUND_SUMMARY':
+        this.drawPlayingHUD(ctx);
+        this.drawRoundSummaryModal(ctx);
+        break;
+      case 'LAB':
+        this.drawLabScreen(ctx);
+        break;
+      case 'LEADERBOARD':
+        this.drawLeaderboardScreen(ctx);
+        break;
+      case 'CODE_INPUT':
+        this.drawLabScreen(ctx);
+        this.drawCodeInputModal(ctx);
+        break;
+      case 'GAME_OVER':
+        this.drawPlayingHUD(ctx);
+        this.drawGameOverModal(ctx);
+        break;
+    }
+
+    if (this.core.adModal?.active) {
+      this.drawAdOverlay(ctx);
+    }
+
+    this.drawToast(ctx);
+
+    ctx.restore();
+  }
+
+  private drawBackdrop(ctx: CanvasRenderingContext2D): void {
+    const w = LOGICAL_WIDTH;
+    const h = LOGICAL_HEIGHT;
+    const v = this.platform.getViewport();
+    const left = -v.bleedLeft;
+    const top = -v.bleedTop;
+    const fullW = w + v.bleedLeft + v.bleedRight;
+    const fullH = h + v.bleedTop + v.bleedBottom;
+    const bottom = top + fullH;
+    const camY = this.core.cameraY;
+
+    const duskProgress = Math.min(1, Math.max(0, (camY - 40) / 170));
+    const spaceProgress = Math.min(1, Math.max(0, (camY - 190) / 240));
+
+    // 1. 墙面/天空渐变底色
+    const bgGrad = ctx.createLinearGradient(0, top, 0, bottom);
+    if (spaceProgress > 0.45) {
+      bgGrad.addColorStop(0, '#090D1F');
+      bgGrad.addColorStop(0.55, '#1E1B4B');
+      bgGrad.addColorStop(1, '#3B1927');
+    } else if (duskProgress > 0.35) {
+      bgGrad.addColorStop(0, '#2B1726');
+      bgGrad.addColorStop(0.55, '#6B2A14');
+      bgGrad.addColorStop(1, '#3E170A');
+    } else {
+      bgGrad.addColorStop(0, '#4E2012');
+      bgGrad.addColorStop(0.52, '#783319');
+      bgGrad.addColorStop(1, '#3A160B');
+    }
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(left, top, fullW, fullH);
+
+    // 2. 城市屋顶剪影（攀升中段可见）
+    const cityY = 480 + camY * 0.45;
+    if (cityY < bottom + 120 && camY > 12) {
+      ctx.save();
+      ctx.globalAlpha = Math.min(0.65, duskProgress * 0.75);
+      ctx.fillStyle = '#1E1324';
+      const buildings = [
+        [0, 56, 85],
+        [52, 48, 120],
+        [96, 62, 74],
+        [154, 44, 110],
+        [194, 58, 92],
+        [248, 52, 130],
+        [296, 82, 82],
+      ];
+      for (const [bx, bw, bh] of buildings) {
+        ctx.fillRect(bx, cityY - bh, bw, bh + 180);
+        ctx.fillStyle = 'rgba(253, 224, 71, 0.45)';
+        for (let wy = cityY - bh + 12; wy < cityY - 10; wy += 18) {
+          for (let wx = bx + 8; wx < bx + bw - 10; wx += 14) {
+            if ((wx + wy) % 3 !== 0) ctx.fillRect(wx, wy, 6, 8);
+          }
+        }
+        ctx.fillStyle = '#1E1324';
+      }
+      ctx.restore();
+    }
+
+    // 3. 漂浮流云
+    if (duskProgress > 0.15) {
+      ctx.save();
+      const cloudAlpha = Math.min(0.3, duskProgress * 0.34) * (1 - spaceProgress * 0.6);
+      ctx.fillStyle = `rgba(254, 243, 199, ${cloudAlpha})`;
+      const clouds = [
+        [0.18, 180, 38],
+        [0.72, 260, 44],
+        [0.42, 360, 32],
+      ];
+      for (const [rx, cy, cw] of clouds) {
+        const drift = ((this.core.elapsedTime * 12 + rx * w) % (w + 100)) - 50;
+        const py = cy + (camY * 0.28) % 240;
+        ctx.beginPath();
+        ctx.ellipse(drift, py, cw, 14, 0, 0, Math.PI * 2);
+        ctx.ellipse(drift - cw * 0.45, py + 4, cw * 0.6, 10, 0, 0, Math.PI * 2);
+        ctx.ellipse(drift + cw * 0.45, py + 4, cw * 0.6, 10, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // 4. 温馨木质护墙板、暖光窗格与挂饰（低空室内可见，随相机平滑下移）
+    const roomAlpha = Math.max(0, 1 - camY / 230);
+    if (roomAlpha > 0.02) {
+      ctx.save();
+      ctx.globalAlpha = roomAlpha;
+
+      // 上墙面暖光窗格（右上方温馨格子窗，呼应参考视频）
+      this.drawWarmWindow(ctx, w - 74, 154 + camY * 0.6, 46, 56);
+      this.drawWallFrame(ctx, 42, 168 + camY * 0.6);
+
+      // 护墙板垂直木条纹（从 y=268 向下到餐桌）
+      const wainscotY = 268 + camY * 0.78;
+      if (wainscotY < bottom) {
+        ctx.fillStyle = '#5E2914';
+        ctx.fillRect(left, wainscotY, fullW, bottom - wainscotY);
+
+        // 垂直木板缝
+        ctx.strokeStyle = 'rgba(34, 12, 4, 0.42)';
+        ctx.lineWidth = 1.5;
+        for (let sx = left + 16; sx < left + fullW; sx += 22) {
+          ctx.beginPath();
+          ctx.moveTo(sx, wainscotY + 10);
+          ctx.lineTo(sx, bottom);
+          ctx.stroke();
+        }
+
+        // 护墙板顶部雕花压条
+        ctx.fillStyle = '#854020';
+        ctx.fillRect(left, wainscotY, fullW, 10);
+        ctx.fillStyle = 'rgba(253, 224, 71, 0.14)';
+        ctx.fillRect(left, wainscotY, fullW, 2);
+      }
+      ctx.restore();
+    }
+
+    // 5. 高空星辰
+    if (spaceProgress > 0.05) {
+      ctx.save();
+      const starSeeds = [
+        [42, 70, 2],
+        [110, 45, 1.5],
+        [285, 58, 2.2],
+        [330, 120, 1.6],
+        [65, 185, 1.8],
+        [240, 155, 1.4],
+        [312, 225, 2.1],
+        [152, 92, 1.5],
+        [88, 265, 1.7],
+        [210, 48, 2.0],
+      ];
+      ctx.fillStyle = '#FEF08A';
+      for (const [sx, sy, sr] of starSeeds) {
+        const twinkle = 0.6 + 0.4 * Math.sin(this.core.elapsedTime * 3.2 + sx);
+        ctx.globalAlpha = spaceProgress * twinkle;
+        ctx.beginPath();
+        ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // 6. 高度里程碑虚线标尺 + 历史最佳 BEST 标旗（对应图1）
+    if (
+      this.core.state === 'PLAYING' ||
+      this.core.state === 'PAUSED' ||
+      this.core.state === 'HOW_TO_PLAY'
+    ) {
+      ctx.save();
+      ctx.font = '800 11px system-ui, sans-serif';
+      ctx.textAlign = 'right';
+      const targetH = this.core.activeStage?.targetHeight;
+      for (let tier = 5; tier <= 100; tier += 5) {
+        const markerY = PLATTER_WORLD_Y - tier * STACK_STEP_Y + camY;
+        if (markerY > 95 && markerY < h - 80) {
+          ctx.strokeStyle = this.core.highContrast
+            ? 'rgba(253, 224, 71, 0.42)'
+            : 'rgba(253, 224, 71, 0.2)';
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([6, 6]);
+          ctx.beginPath();
+          ctx.moveTo(22, markerY);
+          ctx.lineTo(w - 22, markerY);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          ctx.fillStyle = 'rgba(253, 224, 71, 0.62)';
+          ctx.fillText(`${tier} 层`, w - 26, markerY - 5);
+        }
+      }
+
+      if (!targetH && this.core.bestHeight >= 2) {
+        const bestY = PLATTER_WORLD_Y - this.core.bestHeight * STACK_STEP_Y + camY;
+        if (bestY > 90 && bestY < h - 75) {
+          ctx.strokeStyle = 'rgba(251, 191, 36, 0.72)';
+          ctx.lineWidth = 1.8;
+          ctx.setLineDash([7, 5]);
+          ctx.beginPath();
+          ctx.moveTo(24, bestY);
+          ctx.lineTo(w - 64, bestY);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          // 右侧 最高 标旗
+          roundRectPath(ctx, w - 60, bestY - 11, 46, 22, 4);
+          ctx.fillStyle = '#991B1B';
+          ctx.fill();
+          ctx.lineWidth = 1.5;
+          ctx.strokeStyle = '#FBBF24';
+          ctx.stroke();
+
+          ctx.font = '900 10px system-ui, "PingFang SC", sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = '#FEF3C7';
+          ctx.fillText('最高', w - 37, bestY);
+        }
+      }
+
+      if (targetH) {
+        const goalY = PLATTER_WORLD_Y - targetH * STACK_STEP_Y + camY;
+        if (goalY > 90 && goalY < h - 75) {
+          ctx.strokeStyle = '#34D399';
+          ctx.lineWidth = 2.2;
+          ctx.setLineDash([8, 5]);
+          ctx.beginPath();
+          ctx.moveTo(16, goalY);
+          ctx.lineTo(w - 16, goalY);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          ctx.fillStyle = '#6EE7B7';
+          ctx.textAlign = 'left';
+          ctx.fillText(`订单终点 ${targetH}层`, 20, goalY - 6);
+        }
+      }
+      ctx.restore();
+    }
+
+    // 7. 温馨琥珀玻璃吊灯（随空气轻微摇曳）
+    const lampAlpha = Math.max(0, 1 - camY / 210);
+    if (lampAlpha > 0.02) {
+      ctx.save();
+      ctx.globalAlpha = lampAlpha;
+      this.drawAmberLantern(ctx, 48, 72 + Math.sin(this.core.elapsedTime * 1.4) * 2, 0.92);
+      this.drawAmberLantern(ctx, w - 48, 86 + Math.cos(this.core.elapsedTime * 1.3) * 2, 0.85);
+      ctx.restore();
+    }
+
+    // 8. 底部实木长桌、米色条纹桌旗、两侧摇曳烛台与装饰水果
+    const tableY = PLATTER_WORLD_Y + 22 + camY;
+    if (tableY < bottom + 40) {
+      // 餐桌受光面渐变
+      const tblGrad = ctx.createLinearGradient(0, tableY, 0, bottom);
+      tblGrad.addColorStop(0, '#9A5226');
+      tblGrad.addColorStop(0.25, '#783B19');
+      tblGrad.addColorStop(1, '#3D1B09');
+      ctx.fillStyle = tblGrad;
+      ctx.fillRect(left, tableY, fullW, bottom - tableY + 40);
+
+      // 桌沿高光与暗边
+      ctx.fillStyle = '#B86A35';
+      ctx.fillRect(left, tableY, fullW, 5);
+      ctx.fillStyle = '#2B1005';
+      ctx.fillRect(left, tableY + 56, fullW, 6);
+
+      // 中央米白与陶红条纹桌旗
+      const runnerW = 84;
+      const runnerX = (w - runnerW) / 2;
+      ctx.fillStyle = '#F5E6CC';
+      ctx.beginPath();
+      ctx.moveTo(runnerX + 8, tableY + 4);
+      ctx.lineTo(runnerX + runnerW - 8, tableY + 4);
+      ctx.lineTo(runnerX + runnerW + 6, tableY + 70);
+      ctx.lineTo(runnerX - 6, tableY + 70);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = '#D97745';
+      ctx.fillRect(runnerX + 10, tableY + 4, 5, 66);
+      ctx.fillRect(runnerX + runnerW - 15, tableY + 4, 5, 66);
+
+      // 左右两侧温馨摇曳烛台与桌面点缀
+      this.drawCandleStick(ctx, 34, tableY + 26);
+      this.drawCandleStick(ctx, w - 34, tableY + 26);
+      this.drawTableGarnish(ctx, 64, tableY + 34, '#EA580C');
+      this.drawTableGarnish(ctx, w - 66, tableY + 36, '#D97706');
+    }
+  }
+
+  private drawWarmWindow(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number): void {
+    ctx.save();
+    const glow = ctx.createRadialGradient(x + w / 2, y + h / 2, 6, x + w / 2, y + h / 2, 60);
+    glow.addColorStop(0, 'rgba(251, 191, 36, 0.25)');
+    glow.addColorStop(1, 'rgba(251, 191, 36, 0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(x + w / 2, y + h / 2, 60, 0, Math.PI * 2);
+    ctx.fill();
+
+    roundRectPath(ctx, x, y, w, h, 4);
+    ctx.fillStyle = 'rgba(245, 158, 11, 0.42)';
+    ctx.fill();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#3B1A08';
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(x + w / 2, y);
+    ctx.lineTo(x + w / 2, y + h);
+    ctx.moveTo(x, y + h / 2);
+    ctx.lineTo(x + w, y + h / 2);
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#4A210D';
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private drawWallFrame(ctx: CanvasRenderingContext2D, x: number, y: number): void {
+    ctx.save();
+    roundRectPath(ctx, x, y, 36, 44, 4);
+    ctx.fillStyle = 'rgba(254, 243, 199, 0.14)';
+    ctx.fill();
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = '#3B1A08';
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(x + 18, y + 22, 9, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(245, 158, 11, 0.35)';
+    ctx.fill();
+    ctx.restore();
+  }
+
+  private drawAmberLantern(ctx: CanvasRenderingContext2D, x: number, y: number, scale: number): void {
+    ctx.save();
+    ctx.translate(x, 0);
+    ctx.scale(scale, scale);
+
+    ctx.strokeStyle = '#2B1005';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(0, y);
+    ctx.stroke();
+
+    const glow = ctx.createRadialGradient(0, y + 18, 4, 0, y + 18, 66);
+    glow.addColorStop(0, 'rgba(253, 224, 71, 0.45)');
+    glow.addColorStop(0.5, 'rgba(245, 158, 11, 0.16)');
+    glow.addColorStop(1, 'rgba(245, 158, 11, 0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(0, y + 18, 66, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 提灯外框与暖光玻璃
+    roundRectPath(ctx, -11, y + 4, 22, 26, 6);
+    ctx.fillStyle = '#FDE047';
+    ctx.fill();
+    ctx.lineWidth = 2.4;
+    ctx.strokeStyle = '#3B1A08';
+    ctx.stroke();
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.arc(0, y + 17, 5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 顶帽
+    ctx.beginPath();
+    ctx.moveTo(-13, y + 5);
+    ctx.lineTo(13, y + 5);
+    ctx.lineTo(8, y);
+    ctx.lineTo(-8, y);
+    ctx.closePath();
+    ctx.fillStyle = '#451A03';
+    ctx.fill();
+    ctx.restore();
+  }
+
+  private drawCandleStick(ctx: CanvasRenderingContext2D, x: number, y: number): void {
+    const flicker = Math.sin(this.core.elapsedTime * 11 + x) * 1.4;
+    ctx.save();
+
+    // 柔和烛光晕
+    const halo = ctx.createRadialGradient(x, y - 34, 2, x, y - 34, 42);
+    halo.addColorStop(0, 'rgba(254, 240, 138, 0.52)');
+    halo.addColorStop(1, 'rgba(245, 158, 11, 0)');
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(x, y - 34, 42, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 金色烛台底座
+    ctx.fillStyle = '#D97706';
+    ctx.strokeStyle = '#3B1A08';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.ellipse(x, y, 10, 4, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // 白蜡烛身
+    ctx.fillStyle = '#FFFBEB';
+    ctx.fillRect(x - 3.5, y - 26, 7, 25);
+    ctx.strokeRect(x - 3.5, y - 26, 7, 25);
+
+    // 跳跃烛火
+    ctx.beginPath();
+    ctx.moveTo(x, y - 40 + flicker * 0.4);
+    ctx.quadraticCurveTo(x + 5, y - 31, x, y - 27);
+    ctx.quadraticCurveTo(x - 5, y - 31, x, y - 40 + flicker * 0.4);
+    ctx.fillStyle = '#FDE047';
+    ctx.fill();
+    ctx.restore();
+  }
+
+  private drawTableGarnish(ctx: CanvasRenderingContext2D, x: number, y: number, color: string): void {
+    ctx.save();
+    ctx.beginPath();
+    ctx.ellipse(x, y, 9, 7, 0, 0, Math.PI * 2);
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = '#3B1A08';
+    ctx.stroke();
+    ctx.fillStyle = '#16A34A';
+    ctx.fillRect(x - 1, y - 10, 2, 4);
+    ctx.restore();
+  }
+
+  private drawWorld(ctx: CanvasRenderingContext2D): void {
+    const camY = this.core.cameraY;
+    const platterX = WORLD_CENTER_X + this.core.platterOffsetX;
+    const platterScreenY = PLATTER_WORLD_Y + camY;
+
+    // 0. 移动餐盘滑轨指示（支持主厨闯关与无尽动态阶段）
+    const activePlatterAmp = this.core.getActivePlatterMoveAmp();
+    if (activePlatterAmp > 0 && platterScreenY < LOGICAL_HEIGHT + 70) {
+      ctx.save();
+      const amp = activePlatterAmp + 52;
+      roundRectPath(ctx, WORLD_CENTER_X - amp, platterScreenY + 28, amp * 2, 10, 5);
+      ctx.fillStyle = '#1E293B';
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#94A3B8';
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 1. 餐盘底座（加暖光底晕 + 空盘靶心光圈指引）
+    const platterSurf = this.resources.getPlatterSprite();
+    if (platterScreenY < LOGICAL_HEIGHT + 70) {
+      const dangerJitter =
+        this.core.wobbleDanger > 0.72 && !this.core.isCollapsing && !this.core.reducedMotion
+          ? Math.sin(this.core.elapsedTime * 42) * 1.8
+          : 0;
+
+      ctx.save();
+      ctx.translate(platterX + dangerJitter, platterScreenY + 12);
+      ctx.rotate(this.core.towerAngle * 0.14);
+
+      const plateGlow = ctx.createRadialGradient(0, -4, 8, 0, -4, 78);
+      plateGlow.addColorStop(0, 'rgba(253, 224, 71, 0.25)');
+      plateGlow.addColorStop(1, 'rgba(253, 224, 71, 0)');
+      ctx.fillStyle = plateGlow;
+      ctx.beginPath();
+      ctx.ellipse(0, -4, 78, 24, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.drawImage(
+        platterSurf.canvas,
+        -platterSurf.width / 2,
+        -platterSurf.height / 2,
+        platterSurf.width,
+        platterSurf.height,
+      );
+
+      // 底部空餐盘上的双层缩放指引光环（中心白环 + 外围黄环）
+      if (this.core.stack.length === 0 && !this.core.isCollapsing) {
+        this.drawTargetBullseyeRing(ctx, 0, -15, 146, 1.05);
+      }
+      ctx.restore();
+    }
+
+    // 2. 已堆叠披萨塔（含单块局部摇晃倾角 + 锚定稳塔光柱特效 + 顶部光圈指引）
+    //    标题/选关/图鉴是"非对局界面"，即使有残留状态也不应把塔画出来
+    const isMenuScene =
+      this.core.state === 'TITLE' || this.core.state === 'STAGE_SELECT' || this.core.state === 'CATALOG';
+    if (!this.core.isCollapsing && !isMenuScene) {
+      ctx.save();
+      ctx.translate(platterX, platterScreenY);
+      ctx.rotate(this.core.towerAngle);
+
+      const isStabilized =
+        (this.core.stabilizeTimer > 0 || this.core.shieldBoostTimer > 0) &&
+        this.core.stack.length > 0;
+      const activeStabTimer = Math.max(this.core.stabilizeTimer, this.core.shieldBoostTimer);
+      const stabAlpha = isStabilized
+        ? Math.min(1, activeStabTimer * 1.5) * (0.72 + 0.28 * Math.sin(this.core.elapsedTime * 7))
+        : 0;
+
+      // 第 5 块锚定披萨稳固塔身：左右双侧青金色稳固光柱护盾（包裹塔身）
+      if (isStabilized) {
+        const topItem = this.core.stack[this.core.stack.length - 1];
+        const towerTopY = topItem.localY - PLATTER_WORLD_Y - 12;
+        const towerBottomY = 6;
+        const pillarH = Math.max(40, towerBottomY - towerTopY);
+
+        for (const side of [-1, 1]) {
+          const px = topItem.localOffset * 0.5 + side * 72;
+          const pGrad = ctx.createLinearGradient(px, towerBottomY, px, towerTopY);
+          pGrad.addColorStop(0, `rgba(34, 211, 238, ${0.42 * stabAlpha})`);
+          pGrad.addColorStop(0.5, `rgba(253, 224, 71, ${0.52 * stabAlpha})`);
+          pGrad.addColorStop(1, `rgba(34, 211, 238, 0)`);
+          ctx.fillStyle = pGrad;
+          ctx.fillRect(px - 3, towerTopY, 6, pillarH);
+        }
+      }
+
+      for (let i = 0; i < this.core.stack.length; i++) {
+        const item = this.core.stack[i];
+        const relY = item.localY - PLATTER_WORLD_Y;
+        const sprite = this.resources.getPizzaSprite(item.flavorIndex);
+        const sx = 1 + item.squash * 0.25;
+        const sy = 1 - item.squash * 0.35;
+
+        ctx.save();
+        ctx.translate(item.localOffset, relY);
+        ctx.rotate(item.localTilt);
+        ctx.scale(sx, sy);
+
+        if (this.core.highContrast) {
+          ctx.beginPath();
+          ctx.ellipse(0, 1, item.width * 0.52, 14, 0, 0, Math.PI * 2);
+          ctx.strokeStyle = '#FFFFFF';
+          ctx.lineWidth = 2;
+          ctx.stroke();
+        }
+
+        ctx.drawImage(
+          sprite.canvas,
+          -sprite.width / 2,
+          -sprite.height / 2,
+          sprite.width,
+          sprite.height,
+        );
+
+        // 塔身稳固期间：在锚定饼与每隔 2 层披萨周围亮起发光稳固光环带
+        if (isStabilized && (item.flavorIndex === ANCHOR_FLAVOR_INDEX || i % 2 === 0 || i === this.core.stack.length - 1)) {
+          ctx.beginPath();
+          ctx.ellipse(0, 1, item.width * 0.57, 15, 0, 0, Math.PI * 2);
+          ctx.strokeStyle =
+            item.flavorIndex === ANCHOR_FLAVOR_INDEX
+              ? `rgba(103, 232, 249, ${0.95 * stabAlpha})`
+              : `rgba(253, 224, 71, ${0.65 * stabAlpha})`;
+          ctx.lineWidth = item.flavorIndex === ANCHOR_FLAVOR_INDEX ? 3.2 : 2;
+          ctx.stroke();
+        }
+
+        // 在最顶层披萨表面绘制双层缩放落点指引（中心白环 + 外围黄环）
+        if (i === this.core.stack.length - 1 && this.core.state === 'PLAYING') {
+          this.drawTargetBullseyeRing(ctx, 0, -4, item.width, 1.0);
+        }
+
+        ctx.restore();
+      }
+      ctx.restore();
+    } else {
+      for (const item of this.core.stack) {
+        const sprite = this.resources.getPizzaSprite(item.flavorIndex);
+        ctx.save();
+        ctx.translate(item.fallX, item.fallY);
+        ctx.rotate(item.fallRot);
+        ctx.drawImage(
+          sprite.canvas,
+          -sprite.width / 2,
+          -sprite.height / 2,
+          sprite.width,
+          sprite.height,
+        );
+        ctx.restore();
+      }
+    }
+
+    // 2.5 空中收缩糖霜环（自然随机环与道具环分开绘制）
+    if (this.core.glazeRing?.active && !this.core.isCollapsing) {
+      this.drawGlazeRing(ctx, this.core.glazeRing);
+    }
+    if (this.core.boosterGlazeRing?.active && !this.core.isCollapsing) {
+      this.drawGlazeRing(ctx, this.core.boosterGlazeRing);
+    }
+
+    // 3. 正在下落的披萨 + 向上垂直动感速度拖影线
+    if (this.core.fallingPizza.active) {
+      const fp = this.core.fallingPizza;
+      const sprite = this.resources.getPizzaSprite(fp.flavorIndex);
+      ctx.save();
+      ctx.translate(fp.x, fp.y);
+
+      // 垂直速度光线
+      if (!this.core.reducedMotion) {
+        const streakLen = Math.min(82, Math.max(26, fp.vy * 0.14));
+        for (const ox of [-42, -22, 0, 22, 42]) {
+          const sGrad = ctx.createLinearGradient(ox, -6, ox, -6 - streakLen);
+          sGrad.addColorStop(0, 'rgba(254, 243, 199, 0.52)');
+          sGrad.addColorStop(1, 'rgba(254, 243, 199, 0)');
+          ctx.strokeStyle = sGrad;
+          ctx.lineWidth = ox === 0 ? 3 : 2;
+          ctx.beginPath();
+          ctx.moveTo(ox, -6);
+          ctx.lineTo(ox, -6 - streakLen * (ox === 0 ? 1.15 : 0.85));
+          ctx.stroke();
+        }
+      }
+
+      ctx.rotate(fp.rotation);
+      ctx.drawImage(
+        sprite.canvas,
+        -sprite.width / 2,
+        -sprite.height / 2,
+        sprite.width,
+        sprite.height,
+      );
+      ctx.restore();
+    }
+
+    // 4. 无机械爪悬浮待投放披萨
+    if (
+      (this.core.state === 'PLAYING' ||
+        this.core.state === 'TITLE' ||
+        this.core.state === 'PAUSED' ||
+        this.core.state === 'HOW_TO_PLAY') &&
+      !this.core.isCollapsing &&
+      !this.core.fallingPizza.active &&
+      this.core.spawnCooldown <= 0
+    ) {
+      this.drawFloatingPizza(ctx);
+    }
+
+    this.drawRings(ctx);
+    this.drawParticles(ctx);
+    this.drawStarburstBadges(ctx);
+    this.drawFloatingTexts(ctx);
+  }
+
+  private drawTargetBullseyeRing(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    targetWidth: number,
+    scale: number,
+  ): void {
+    const wave = this.core.reducedMotion ? 0 : Math.sin(this.core.elapsedTime * 5.2);
+    const outerPulse = 1.0 + 0.18 * wave;
+    const innerPulse = 1.0 + 0.44 * wave;
+
+    const outerRx = targetWidth * 0.56 * outerPulse;
+    const outerRy = targetWidth * 0.15 * outerPulse;
+    const innerRx = 19 * scale * innerPulse;
+    const innerRy = 6.2 * scale * innerPulse;
+
+    ctx.save();
+
+    // 0. 向外扩散的金色涟漪回响环（增强呼吸节奏可视度）
+    if (!this.core.reducedMotion) {
+      const ripplePhase = (this.core.elapsedTime * 1.1) % 1;
+      const rippleRx = targetWidth * 0.52 * (0.95 + 0.28 * ripplePhase);
+      const rippleRy = targetWidth * 0.14 * (0.95 + 0.28 * ripplePhase);
+      ctx.save();
+      ctx.globalAlpha = (1 - ripplePhase) * 0.65;
+      ctx.beginPath();
+      ctx.ellipse(x, y, rippleRx, rippleRy, 0, 0, Math.PI * 2);
+      ctx.lineWidth = 2.6;
+      ctx.strokeStyle = '#FDE047';
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 1. 披萨外围黄色缩放指引光环（外圈暖金发光晕 + 高亮黄环）
+    ctx.save();
+    if (!this.core.reducedMotion) {
+      ctx.shadowColor = '#FACC15';
+      ctx.shadowBlur = 14;
+    }
+    ctx.beginPath();
+    ctx.ellipse(x, y, outerRx, outerRy, 0, 0, Math.PI * 2);
+    ctx.lineWidth = 8.5;
+    ctx.strokeStyle = 'rgba(250, 204, 21, 0.38)';
+    ctx.stroke();
+
+    if (this.core.highContrast) {
+      ctx.beginPath();
+      ctx.ellipse(x, y, outerRx, outerRy, 0, 0, Math.PI * 2);
+      ctx.lineWidth = 6;
+      ctx.strokeStyle = 'rgba(28, 11, 3, 0.85)';
+      ctx.stroke();
+    }
+
+    ctx.beginPath();
+    ctx.ellipse(x, y, outerRx, outerRy, 0, 0, Math.PI * 2);
+    ctx.lineWidth = this.core.highContrast ? 4.2 : 3.8;
+    ctx.strokeStyle = '#FEF08A';
+    ctx.stroke();
+    ctx.restore();
+
+    // 2. 披萨中心白色大幅度缩放指引光环（柔白内晕 + 高亮纯白环）
+    ctx.save();
+    if (!this.core.reducedMotion) {
+      ctx.shadowColor = '#FFFFFF';
+      ctx.shadowBlur = 12;
+    }
+    const centerGlow = ctx.createRadialGradient(x, y, 2, x, y, innerRx * 1.55);
+    centerGlow.addColorStop(0, 'rgba(255, 255, 255, 0.45)');
+    centerGlow.addColorStop(0.65, 'rgba(253, 224, 71, 0.2)');
+    centerGlow.addColorStop(1, 'rgba(253, 224, 71, 0)');
+    ctx.fillStyle = centerGlow;
+    ctx.beginPath();
+    ctx.ellipse(x, y, innerRx * 1.55, innerRy * 1.7, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (this.core.highContrast) {
+      ctx.beginPath();
+      ctx.ellipse(x, y, innerRx, innerRy, 0, 0, Math.PI * 2);
+      ctx.lineWidth = 6.5;
+      ctx.strokeStyle = 'rgba(28, 11, 3, 0.85)';
+      ctx.stroke();
+    }
+
+    ctx.beginPath();
+    ctx.ellipse(x, y, innerRx, innerRy, 0, 0, Math.PI * 2);
+    ctx.lineWidth = this.core.highContrast ? 4.6 : 4.2;
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.restore();
+  }
+
+  private drawGlazeRing(ctx: CanvasRenderingContext2D, gr: GlazeRing): void {
+    const r = gr.radius;
+    const ry = r * 0.28;
+    const urgency = 1 - gr.life / gr.maxLife;
+
+    ctx.save();
+    // 外层金色柔光环
+    ctx.beginPath();
+    ctx.ellipse(gr.x, gr.y, r + 4, ry + 2.5, 0, 0, Math.PI * 2);
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = `rgba(253, 224, 71, ${0.35 + 0.25 * urgency})`;
+    ctx.stroke();
+
+    // 亮白金糖霜主环
+    ctx.beginPath();
+    ctx.ellipse(gr.x, gr.y, r, ry, 0, 0, Math.PI * 2);
+    ctx.lineWidth = this.core.highContrast ? 4.2 : 3.2;
+    ctx.strokeStyle = '#FFFBEB';
+    ctx.stroke();
+
+    // 缩圈提示文字
+    drawOutlinedText(
+      ctx,
+      this.core.honeyRushActive ? '糖霜环 双倍!' : '穿过糖霜环!',
+      gr.x,
+      gr.y - ry - 12,
+      '800 10px system-ui, "PingFang SC", sans-serif',
+      '#FEF08A',
+      '#3B1A08',
+      3,
+    );
+    ctx.restore();
+  }
+
+  private drawFloatingPizza(ctx: CanvasRenderingContext2D): void {
+    const sx = this.core.swingX;
+    const sy = this.core.swingY;
+    const pizza = this.resources.getPizzaSprite(this.core.nextFlavorIndex);
+    const flavor = PIZZA_FLAVORS[this.core.nextFlavorIndex];
+
+    ctx.save();
+
+    // 柔和金光悬浮底座光晕（取代机械钢丝与夹具爪）
+    const aura = ctx.createRadialGradient(sx, sy + 6, 6, sx, sy + 6, 68);
+    aura.addColorStop(0, 'rgba(254, 240, 138, 0.34)');
+    aura.addColorStop(1, 'rgba(254, 240, 138, 0)');
+    ctx.fillStyle = aura;
+    ctx.beginPath();
+    ctx.ellipse(sx, sy + 6, 68, 22, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 新手试营业（第1关）3秒未操作时显示垂直对准虚线引导
+    if (
+      this.core.state === 'PLAYING' &&
+      this.core.activeStage?.id === 1 &&
+      this.core.stage1IdleTimer >= 3.0
+    ) {
+      const targetTopY =
+        this.core.stack.length === 0
+          ? PLATTER_WORLD_Y + this.core.cameraY - 4
+          : this.core.stack[this.core.stack.length - 1].localY + this.core.cameraY - 8;
+      if (targetTopY > sy + 28) {
+        const pulse = 0.5 + 0.35 * Math.sin(this.core.elapsedTime * 6);
+        ctx.save();
+        ctx.setLineDash([6, 6]);
+        ctx.strokeStyle = `rgba(253, 224, 71, ${pulse})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(sx, sy + 20);
+        ctx.lineTo(sx, targetTopY);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = `rgba(255, 255, 255, ${Math.min(1, pulse + 0.15)})`;
+        ctx.beginPath();
+        ctx.arc(sx, targetTopY, 4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    // 新手第一次投放引导：干净居中的中文提示
+    if (this.core.state === 'PLAYING' && this.core.stack.length === 0) {
+      const bob = Math.sin(this.core.elapsedTime * 5) * 3.5;
+      drawOutlinedText(
+        ctx,
+        '轻触屏幕投放',
+        WORLD_CENTER_X,
+        sy - 46 + bob,
+        '900 16px system-ui, "PingFang SC", sans-serif',
+        '#FFFFFF',
+        '#3B1A08',
+        4,
+      );
+      drawOutlinedText(
+        ctx,
+        '⌄',
+        WORLD_CENTER_X,
+        sy - 28 + bob,
+        '900 16px system-ui, sans-serif',
+        '#FDE047',
+        '#3B1A08',
+        3,
+      );
+    }
+
+    ctx.translate(sx, sy);
+    ctx.rotate(this.core.swingAngle);
+    ctx.drawImage(pizza.canvas, -pizza.width / 2, -pizza.height / 2, pizza.width, pizza.height);
+
+    if (this.core.state === 'PLAYING' && flavor.badgeLabel) {
+      drawOutlinedText(
+        ctx,
+        `${flavor.name} · ${flavor.badgeLabel}`,
+        0,
+        -28,
+        '900 11px system-ui, "PingFang SC", sans-serif',
+        '#FEF08A',
+        '#3B1A08',
+        3,
+      );
+    }
+
+    ctx.restore();
+  }
+
+  private drawRings(ctx: CanvasRenderingContext2D): void {
+    for (const r of this.core.rings) {
+      const alpha = Math.max(0, r.life / r.maxLife);
+      const lw = r.lineWidth ?? 3.8;
+      ctx.save();
+      ctx.globalAlpha = alpha * 0.95;
+
+      // 外圈金色扩散光晕（强化视觉冲击力）
+      ctx.beginPath();
+      ctx.ellipse(r.x, r.y, r.radius + 3, r.radius * 0.34 + 2, 0, 0, Math.PI * 2);
+      ctx.lineWidth = lw + 4;
+      ctx.strokeStyle = 'rgba(253, 224, 71, 0.38)';
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.ellipse(r.x, r.y, r.radius, r.radius * 0.32, 0, 0, Math.PI * 2);
+      ctx.lineWidth = lw;
+      ctx.strokeStyle = r.color;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.ellipse(r.x, r.y, r.radius * 0.78, r.radius * 0.24, 0, 0, Math.PI * 2);
+      ctx.lineWidth = Math.max(1.8, lw * 0.55);
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  private drawStarburstBadges(ctx: CanvasRenderingContext2D): void {
+    for (const sb of this.core.starbursts) {
+      this.drawSingleStarburstBadge(ctx, sb);
+    }
+  }
+
+  private drawSingleStarburstBadge(ctx: CanvasRenderingContext2D, sb: StarburstBadge): void {
+    const age = sb.maxLife - sb.life;
+    const popScale = this.core.reducedMotion
+      ? 1
+      : age < 0.14
+        ? 0.65 + (age / 0.14) * 0.42
+        : age < 0.24
+          ? 1.07 - ((age - 0.14) / 0.1) * 0.07
+          : 1;
+    const alpha = Math.min(1, sb.life * 3.2);
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(sb.x, sb.y);
+    ctx.scale(popScale, popScale);
+
+    // 12 齿星爆底徽（对照图2效果）
+    const spikes = 12;
+    ctx.beginPath();
+    for (let i = 0; i < spikes * 2; i++) {
+      const a = (i * Math.PI) / spikes;
+      const rX = i % 2 === 0 ? 54 : 35;
+      const rY = i % 2 === 0 ? 38 : 25;
+      if (i === 0) ctx.moveTo(Math.cos(a) * rX, Math.sin(a) * rY);
+      else ctx.lineTo(Math.cos(a) * rX, Math.sin(a) * rY);
+    }
+    ctx.closePath();
+    ctx.fillStyle = '#FFFBEB';
+    ctx.fill();
+    ctx.lineWidth = 2.6;
+    ctx.strokeStyle = sb.isPerfect ? '#D97706' : sb.accentColor;
+    ctx.stroke();
+
+    // 内层淡金星爆填充
+    ctx.beginPath();
+    for (let i = 0; i < spikes * 2; i++) {
+      const a = (i * Math.PI) / spikes;
+      const rX = i % 2 === 0 ? 47 : 31;
+      const rY = i % 2 === 0 ? 32 : 21;
+      if (i === 0) ctx.moveTo(Math.cos(a) * rX, Math.sin(a) * rY);
+      else ctx.lineTo(Math.cos(a) * rX, Math.sin(a) * rY);
+    }
+    ctx.closePath();
+    ctx.fillStyle = sb.isPerfect ? '#FDE68A' : '#FEF3C7';
+    ctx.fill();
+
+    // 中央粗体加分数字
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '900 18px system-ui, sans-serif';
+    ctx.fillStyle = '#3B1A08';
+    ctx.fillText(sb.pointsText, 0, -10);
+
+    // 橙/绿胶囊判定标签（PERFECT! / GREAT! / ANCHOR!）
+    const pillW = 78;
+    const pillH = 20;
+    roundRectPath(ctx, -pillW / 2, 1, pillW, pillH, 7);
+    ctx.fillStyle = sb.accentColor;
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = '#FFFBEB';
+    ctx.stroke();
+
+    ctx.font = '900 10px system-ui, sans-serif';
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillText(sb.titleText, 0, 11);
+
+    // 底部暗棕小胶囊提示（2 MORE FOR 2X 等）
+    if (sb.subText) {
+      const subW = 92;
+      roundRectPath(ctx, -subW / 2, 24, subW, 17, 8.5);
+      ctx.fillStyle = '#2B1306';
+      ctx.fill();
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = '#F59E0B';
+      ctx.stroke();
+
+      ctx.font = '800 8.5px system-ui, "PingFang SC", sans-serif';
+      ctx.fillStyle = '#FDE047';
+      ctx.fillText(sb.subText, 0, 32.5);
+    }
+
+    ctx.restore();
+  }
+
+  private drawParticles(ctx: CanvasRenderingContext2D): void {
+    for (const p of this.core.particles) {
+      const alpha = Math.max(0, p.life / p.maxLife);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.translate(p.x, p.y);
+      ctx.rotate(p.rot);
+      ctx.fillStyle = p.color;
+
+      if (p.shape === 'star') {
+        ctx.beginPath();
+        for (let i = 0; i < 5; i++) {
+          const outerA = (i * Math.PI * 2) / 5 - Math.PI / 2;
+          const innerA = outerA + Math.PI / 5;
+          const r1 = p.size;
+          const r2 = p.size * 0.45;
+          if (i === 0) ctx.moveTo(Math.cos(outerA) * r1, Math.sin(outerA) * r1);
+          else ctx.lineTo(Math.cos(outerA) * r1, Math.sin(outerA) * r1);
+          ctx.lineTo(Math.cos(innerA) * r2, Math.sin(innerA) * r2);
+        }
+        ctx.closePath();
+        ctx.fill();
+      } else if (p.shape === 'cheese') {
+        ctx.beginPath();
+        ctx.ellipse(0, 0, p.size * 1.1, p.size * 0.55, 0, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (p.shape === 'crumb') {
+        ctx.fillRect(-p.size / 2, -p.size / 2, p.size, p.size * 0.75);
+      } else {
+        ctx.beginPath();
+        ctx.arc(0, 0, p.size * 0.65, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  private drawFloatingTexts(ctx: CanvasRenderingContext2D): void {
+    for (const ft of this.core.floatingTexts) {
+      const alpha = Math.min(1, (ft.life / ft.maxLife) * 1.4);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      drawOutlinedText(
+        ctx,
+        ft.text,
+        ft.x,
+        ft.y,
+        `900 ${Math.round(18 * ft.scale)}px system-ui, "PingFang SC", sans-serif`,
+        ft.color,
+        '#3B1A08',
+        4.2,
+      );
+      if (ft.subText) {
+        drawOutlinedText(
+          ctx,
+          ft.subText,
+          ft.x,
+          ft.y + 19,
+          '800 11px system-ui, "PingFang SC", sans-serif',
+          '#FFFFFF',
+          '#3B1A08',
+          3,
+        );
+      }
+      ctx.restore();
+    }
+  }
+
+  private drawTitleScreen(ctx: CanvasRenderingContext2D): void {
+    const w = LOGICAL_WIDTH;
+    const cx = w / 2;
+
+    this.ui.drawButton(ctx, {
+      id: 'title_help',
+      rect: { x: 14, y: 42, w: 44, h: 44 },
+      label: '?',
+      icon: 'help',
+      bgTop: '#FBBF24',
+      bgBottom: '#D97706',
+      lipColor: '#78350F',
+      outlineColor: '#FFFBEB',
+      radius: 12,
+      onClick: () => {
+        this.platform.playSound('click');
+        this.core.openHowToPlay('TITLE');
+      },
+    });
+
+    this.ui.drawButton(ctx, {
+      id: 'title_supply',
+      rect: { x: w - 110, y: 42, w: 44, h: 44 },
+      label: '补给',
+      bgTop: '#34D399',
+      bgBottom: '#059669',
+      lipColor: '#064E3B',
+      outlineColor: '#D1FAE5',
+      fontSize: 12,
+      radius: 12,
+      onClick: () => {
+        this.platform.playSound('click');
+        this.core.openSupply('TITLE');
+      },
+    });
+
+    this.drawMuteButton(ctx, w - 58, 42);
+
+    // 玻璃描金通透主标题牌
+    const cardX = 36;
+    const cardY = 128;
+    const cardW = w - 72;
+    const cardH = 148;
+
+    ctx.save();
+    roundRectPath(ctx, cardX, cardY, cardW, cardH, 24);
+    ctx.fillStyle = 'rgba(38, 16, 8, 0.72)';
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = 'rgba(253, 224, 71, 0.72)';
+    ctx.stroke();
+
+    roundRectPath(ctx, cardX + 6, cardY + 6, cardW - 12, cardH - 12, 19);
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(253, 224, 71, 0.25)';
+    ctx.stroke();
+
+    // 顶部星徽圆章
+    ctx.beginPath();
+    ctx.arc(cx, cardY, 17, 0, Math.PI * 2);
+    ctx.fillStyle = '#F59E0B';
+    ctx.fill();
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = '#FFFBEB';
+    ctx.stroke();
+    drawStarIcon(ctx, cx, cardY, 8.5, true, '#3B1A08');
+
+    ctx.font = '800 12px system-ui, "PingFang SC", sans-serif';
+    ctx.fillStyle = '#FDE68A';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('美味堆叠大作战', cx, cardY + 34);
+
+    drawOutlinedText(
+      ctx,
+      '谁动了我的披萨',
+      cx,
+      cardY + 72,
+      '900 29px system-ui, "PingFang SC", sans-serif',
+      '#FFFFFF',
+      '#2B1005',
+      4.5,
+    );
+
+    // 副标题横幅
+    roundRectPath(ctx, cx - 96, cardY + 104, 192, 26, 13);
+    ctx.fillStyle = 'rgba(217, 119, 6, 0.85)';
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = '#FDE68A';
+    ctx.stroke();
+
+    ctx.font = '800 11px system-ui, "PingFang SC", sans-serif';
+    ctx.fillStyle = '#FFFBEB';
+    ctx.fillText('稳稳堆叠 · 叠向星空', cx, cardY + 117);
+    ctx.restore();
+
+    // 主焦点 CTA：发光大圆角开始按钮（位于桌面餐盘下方，零遮挡）
+    this.ui.drawButton(ctx, {
+      id: 'title_play',
+      rect: { x: 64, y: 544, w: w - 128, h: 52 },
+      label: '▶  开始叠披萨',
+      bgTop: '#FB923C',
+      bgBottom: '#EA580C',
+      lipColor: '#9A3412',
+      outlineColor: '#FEF3C7',
+      fontSize: 17,
+      radius: 26,
+      glossy: true,
+      onClick: () => {
+        this.platform.playSound('click');
+        this.core.startClassicGame();
+      },
+    });
+
+    // 底部极简次级功能坞（单排 4 键，高度 44px，保持舞台通透）
+    const dockW = 78;
+    const dockGap = 8;
+    const dockStartX = (w - (dockW * 4 + dockGap * 3)) / 2;
+    const dockItems = [
+      { id: 'dock_stage', label: '主厨闯关', fn: () => this.core.openStageSelect() },
+      { id: 'dock_lab', label: '趣味工坊', fn: () => this.core.openLab() },
+      { id: 'dock_cat', label: '风味图鉴', fn: () => this.core.openCatalog() },
+      { id: 'dock_rank', label: '风云榜单', fn: () => this.core.openLeaderboard('ALL') },
+    ];
+    dockItems.forEach((d, idx) => {
+      this.ui.drawButton(ctx, {
+        id: d.id,
+        rect: { x: dockStartX + idx * (dockW + dockGap), y: 608, w: dockW, h: 44 },
+        label: d.label,
+        bgTop: 'rgba(69, 26, 3, 0.88)',
+        bgBottom: 'rgba(36, 14, 5, 0.92)',
+        lipColor: '#1A0A03',
+        outlineColor: 'rgba(245, 158, 11, 0.6)',
+        textColor: '#FDE68A',
+        fontSize: 12,
+        radius: 12,
+        onClick: () => {
+          this.platform.playSound('click');
+          d.fn();
+        },
+      });
+    });
+  }
+
+  private drawStageSelectScreen(ctx: CanvasRenderingContext2D): void {
+    const w = LOGICAL_WIDTH;
+    const h = LOGICAL_HEIGHT;
+    const cx = w / 2;
+
+    const totalPages = Math.ceil(CAMPAIGN_STAGES.length / 4);
+    this.core.stageSelectPage = Math.max(0, Math.min(totalPages - 1, this.core.stageSelectPage));
+
+    ctx.save();
+    this.fillViewport(ctx, 'rgba(18, 9, 4, 0.92)');
+
+    this.ui.drawButton(ctx, {
+      id: 'stage_back',
+      rect: { x: 14, y: 20, w: 64, h: 40 },
+      label: '返回',
+      bgTop: '#94A3B8',
+      bgBottom: '#475569',
+      lipColor: '#1E293B',
+      fontSize: 13,
+      radius: 11,
+      onClick: () => {
+        this.platform.playSound('click');
+        this.core.returnToTitle();
+      },
+    });
+
+    drawOutlinedText(
+      ctx,
+      '主厨闯关 (60关)',
+      cx + 2,
+      40,
+      '900 18px system-ui, "PingFang SC", sans-serif',
+      '#FDE047',
+      '#3B1A08',
+      4,
+    );
+
+    drawOutlinedText(
+      ctx,
+      `★ ${this.core.getTotalStars()}/${CAMPAIGN_STAGES.length * 3}`,
+      w - 14,
+      40,
+      '900 13px system-ui, sans-serif',
+      '#FEF08A',
+      '#3B1A08',
+      3,
+      'right',
+    );
+
+    // 6 大篇章快速跳转胶囊
+    const firstStageOnPage = this.core.stageSelectPage * 4 + 1;
+    const activeChapterIdx = Math.min(STAGE_CHAPTERS.length - 1, Math.floor((firstStageOnPage - 1) / 10));
+    const chBtnW = 54;
+    const chGap = 4;
+    const chStartX = (w - (chBtnW * 6 + chGap * 5)) / 2;
+    STAGE_CHAPTERS.forEach((ch, idx) => {
+      const active = idx === activeChapterIdx;
+      this.ui.drawButton(ctx, {
+        id: `stage_ch_${idx}`,
+        rect: { x: chStartX + idx * (chBtnW + chGap), y: 70, w: chBtnW, h: 30 },
+        label: ch.rangeLabel,
+        bgTop: active ? '#FB923C' : '#451A03',
+        bgBottom: active ? '#EA580C' : '#261308',
+        lipColor: '#1A0A03',
+        textColor: active ? '#FFFFFF' : '#FDBA74',
+        fontSize: 11,
+        radius: 9,
+        onClick: () => {
+          this.platform.playSound('click');
+          this.core.stageSelectPage = Math.floor((ch.startStageId - 1) / 4);
+        },
+      });
+    });
+
+    const activeCh = STAGE_CHAPTERS[activeChapterIdx];
+    drawFittedText(
+      ctx,
+      `第 ${activeChapterIdx + 1} 篇章 · ${activeCh.title}`,
+      cx,
+      114,
+      w - 36,
+      '800 12px system-ui, "PingFang SC", sans-serif',
+      '#FDE68A',
+      'center',
+    );
+
+    const startIdx = this.core.stageSelectPage * 4;
+    const pageStages = CAMPAIGN_STAGES.slice(startIdx, startIdx + 4);
+
+    pageStages.forEach((stage, i) => {
+      const cardX = 18;
+      const cardY = 128 + i * 108;
+      const cardW = w - 36;
+      const cardH = 98;
+      const prog = this.core.stageProgress[stage.id];
+      const unlocked = prog?.unlocked ?? false;
+      const stars = prog?.stars ?? 0;
+
+      this.ui.registerButton({
+        id: `stage_card_${stage.id}`,
+        rect: { x: cardX, y: cardY, w: cardW, h: cardH },
+        label: '',
+        bgTop: '',
+        bgBottom: '',
+        lipColor: '',
+        disabled: !unlocked,
+        onClick: () => {
+          this.platform.playSound('click');
+          this.core.startStage(stage);
+        },
+      });
+
+      const pressed = unlocked && this.ui.isPressed(`stage_card_${stage.id}`);
+      const py = cardY + (pressed ? 3 : 0);
+
+      ctx.save();
+      if (!unlocked) ctx.globalAlpha = 0.62;
+
+      if (!pressed) {
+        roundRectPath(ctx, cardX, cardY + 4, cardW, cardH, 16);
+        ctx.fillStyle = '#1E0B03';
+        ctx.fill();
+      }
+
+      roundRectPath(ctx, cardX, py, cardW, cardH, 16);
+      ctx.fillStyle = unlocked ? '#3B1A08' : '#261812';
+      ctx.fill();
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = stars > 0 ? '#34D399' : unlocked ? '#F59E0B' : '#57534E';
+      ctx.stroke();
+
+      roundRectPath(ctx, cardX + 12, py + 14, 52, 52, 12);
+      ctx.fillStyle = unlocked ? '#EA580C' : '#44403C';
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#1C0B03';
+      ctx.stroke();
+
+      drawOutlinedText(
+        ctx,
+        unlocked ? String(stage.id).padStart(2, '0') : '锁',
+        cardX + 38,
+        py + 40,
+        '900 20px system-ui, sans-serif',
+        '#FFFFFF',
+        '#1C0B03',
+        3,
+      );
+
+      const maxStageTextW = cardW - 88;
+      drawFittedText(
+        ctx,
+        stage.name,
+        cardX + 76,
+        py + 23,
+        cardW - 148,
+        '900 15px system-ui, "PingFang SC", sans-serif',
+        '#FFFBEB',
+        'left',
+      );
+
+      drawFittedText(
+        ctx,
+        stage.subtitle,
+        cardX + 76,
+        py + 44,
+        maxStageTextW,
+        '600 11px system-ui, "PingFang SC", sans-serif',
+        '#FDBA74',
+        'left',
+      );
+
+      const mods: string[] = [`目标 ${stage.targetHeight}层`];
+      if (stage.windMax > 0) mods.push(`阵风 ${stage.windMax}`);
+      if (stage.platterMoveAmp > 0) mods.push('移动餐盘');
+      if (stage.config.friction < 0.8) mods.push('低摩擦');
+
+      drawFittedText(
+        ctx,
+        mods.join(' · '),
+        cardX + 76,
+        py + 65,
+        maxStageTextW,
+        '700 11px system-ui, "PingFang SC", sans-serif',
+        '#6EE7B7',
+        'left',
+      );
+
+      if (prog && prog.bestScore > 0) {
+        drawFittedText(
+          ctx,
+          `最佳 ${prog.bestScore} 分`,
+          cardX + 76,
+          py + 84,
+          maxStageTextW,
+          '700 11px system-ui, sans-serif',
+          '#CBD5E1',
+          'left',
+        );
+      }
+
+      for (let sIdx = 0; sIdx < 3; sIdx++) {
+        drawStarIcon(ctx, cardX + cardW - 56 + sIdx * 18, py + 23, 7.2, sIdx < stars);
+      }
+
+      ctx.restore();
+    });
+
+    this.ui.drawButton(ctx, {
+      id: 'stage_prev_page',
+      rect: { x: 18, y: 572, w: 104, h: 46 },
+      label: '上一页',
+      bgTop: '#FB923C',
+      bgBottom: '#EA580C',
+      lipColor: '#9A3412',
+      fontSize: 14,
+      radius: 13,
+      disabled: this.core.stageSelectPage === 0,
+      onClick: () => {
+        this.platform.playSound('click');
+        this.core.stageSelectPage = Math.max(0, this.core.stageSelectPage - 1);
+      },
+    });
+
+    drawOutlinedText(
+      ctx,
+      `第 ${this.core.stageSelectPage + 1} / ${totalPages} 页`,
+      cx,
+      595,
+      '900 14px system-ui, "PingFang SC", sans-serif',
+      '#FDE047',
+      '#3B1A08',
+      3,
+    );
+
+    this.ui.drawButton(ctx, {
+      id: 'stage_next_page',
+      rect: { x: w - 122, y: 572, w: 104, h: 46 },
+      label: '下一页',
+      bgTop: '#FB923C',
+      bgBottom: '#EA580C',
+      lipColor: '#9A3412',
+      fontSize: 14,
+      radius: 13,
+      disabled: this.core.stageSelectPage >= totalPages - 1,
+      onClick: () => {
+        this.platform.playSound('click');
+        this.core.stageSelectPage = Math.min(totalPages - 1, this.core.stageSelectPage + 1);
+      },
+    });
+
+    ctx.restore();
+  }
+
+  private drawCatalogScreen(ctx: CanvasRenderingContext2D): void {
+    const w = LOGICAL_WIDTH;
+    const h = LOGICAL_HEIGHT;
+    const cx = w / 2;
+
+    ctx.save();
+    this.fillViewport(ctx, 'rgba(18, 9, 4, 0.92)');
+
+    this.ui.drawButton(ctx, {
+      id: 'cat_back',
+      rect: { x: 14, y: 24, w: 66, h: 44 },
+      label: '返回',
+      bgTop: '#94A3B8',
+      bgBottom: '#475569',
+      lipColor: '#1E293B',
+      fontSize: 14,
+      radius: 12,
+      onClick: () => {
+        this.platform.playSound('click');
+        this.core.returnToTitle();
+      },
+    });
+
+    drawOutlinedText(
+      ctx,
+      '披萨风味图鉴',
+      cx + 8,
+      46,
+      '900 19px system-ui, "PingFang SC", sans-serif',
+      '#FDE047',
+      '#3B1A08',
+      4,
+    );
+
+    const unlockedCount = this.core.unlockedFlavors.filter(Boolean).length;
+    drawOutlinedText(
+      ctx,
+      `${unlockedCount}/${PIZZA_FLAVORS.length}`,
+      w - 16,
+      46,
+      '900 14px system-ui, sans-serif',
+      '#6EE7B7',
+      '#3B1A08',
+      3,
+      'right',
+    );
+
+    drawFittedText(
+      ctx,
+      '全部风味均需在「主厨闯关」对应关卡中接住解锁',
+      cx,
+      70,
+      w - 48,
+      '700 11px system-ui, "PingFang SC", sans-serif',
+      '#FDE68A',
+      'center',
+    );
+
+    const orderedFlavors = PIZZA_FLAVORS.map((flavor, idx) => ({ flavor, idx })).sort(
+      (a, b) => a.flavor.unlockStage - b.flavor.unlockStage || a.idx - b.idx,
+    );
+    const startIdx = this.core.catalogPage * 3;
+    const pageFlavors = orderedFlavors.slice(startIdx, startIdx + 3);
+
+    pageFlavors.forEach(({ flavor, idx: globalIdx }, i) => {
+      const unlocked = this.core.unlockedFlavors[globalIdx];
+      const cardX = 18;
+      const cardY = 86 + i * 154;
+      const cardW = w - 36;
+      const cardH = 140;
+
+      roundRectPath(ctx, cardX, cardY, cardW, cardH, 16);
+      ctx.fillStyle = unlocked ? '#2A1409' : '#1B110C';
+      ctx.fill();
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = flavor.specialEffect !== 'none' ? '#F59E0B' : '#78350F';
+      ctx.stroke();
+
+      const sprite = this.resources.getPizzaSprite(globalIdx);
+      ctx.save();
+      if (!unlocked) ctx.globalAlpha = 0.25;
+      ctx.drawImage(sprite.canvas, cardX + 10, cardY + 42, 110, 48);
+      ctx.restore();
+
+      const maxTextW = cardW - 144;
+      drawFittedText(
+        ctx,
+        unlocked ? flavor.name : `${flavor.name} (第${flavor.unlockStage}关解锁)`,
+        cardX + 130,
+        cardY + 26,
+        maxTextW,
+        '900 15.5px system-ui, "PingFang SC", sans-serif',
+        unlocked ? '#FFFBEB' : '#9CA3AF',
+        'left',
+      );
+
+      drawFittedText(
+        ctx,
+        flavor.badgeLabel ? `特性 · ${flavor.badgeLabel}` : '经典常规款',
+        cardX + 130,
+        cardY + 49,
+        maxTextW,
+        flavor.badgeLabel
+          ? '800 11px system-ui, "PingFang SC", sans-serif'
+          : '700 11px system-ui, "PingFang SC", sans-serif',
+        flavor.badgeLabel ? '#FDE047' : '#FDBA74',
+        'left',
+      );
+
+      drawWrappedText(
+        ctx,
+        flavor.tagline,
+        cardX + 130,
+        cardY + 74,
+        maxTextW,
+        16,
+        '600 11.5px system-ui, "PingFang SC", sans-serif',
+        '#E7E5E4',
+        'left',
+        2,
+      );
+
+      drawFittedText(
+        ctx,
+        `重量 ${flavor.mass.toFixed(2)} · 倍率 ${flavor.scoreMult.toFixed(1)}倍`,
+        cardX + 130,
+        cardY + 118,
+        maxTextW,
+        '700 11px system-ui, "PingFang SC", sans-serif',
+        '#93C5FD',
+        'left',
+      );
+    });
+
+    const totalPages = Math.ceil(PIZZA_FLAVORS.length / 3);
+    this.ui.drawButton(ctx, {
+      id: 'cat_prev',
+      rect: { x: 18, y: 568, w: 108, h: 48 },
+      label: '上一页',
+      bgTop: '#FB923C',
+      bgBottom: '#EA580C',
+      lipColor: '#9A3412',
+      fontSize: 14,
+      disabled: this.core.catalogPage === 0,
+      onClick: () => {
+        this.platform.playSound('click');
+        this.core.catalogPage = Math.max(0, this.core.catalogPage - 1);
+      },
+    });
+
+    drawOutlinedText(
+      ctx,
+      `${this.core.catalogPage + 1} / ${totalPages}`,
+      cx,
+      592,
+      '900 15px system-ui, sans-serif',
+      '#FDE047',
+      '#3B1A08',
+      3,
+    );
+
+    this.ui.drawButton(ctx, {
+      id: 'cat_next',
+      rect: { x: w - 126, y: 568, w: 108, h: 48 },
+      label: '下一页',
+      bgTop: '#FB923C',
+      bgBottom: '#EA580C',
+      lipColor: '#9A3412',
+      fontSize: 14,
+      disabled: this.core.catalogPage >= totalPages - 1,
+      onClick: () => {
+        this.platform.playSound('click');
+        this.core.catalogPage = Math.min(totalPages - 1, this.core.catalogPage + 1);
+      },
+    });
+
+    ctx.restore();
+  }
+
+  private drawPlayingHUD(ctx: CanvasRenderingContext2D): void {
+    const w = LOGICAL_WIDTH;
+    const h = LOGICAL_HEIGHT;
+    const cx = w / 2;
+
+    if (this.core.wobbleDanger > 0.72 && !this.core.isCollapsing) {
+      const pulse = 0.16 + 0.14 * Math.sin(this.core.elapsedTime * 12);
+      ctx.save();
+      ctx.strokeStyle = `rgba(239, 68, 68, ${pulse * 2.2})`;
+      ctx.lineWidth = 10;
+      ctx.strokeRect(0, 0, w, h);
+      ctx.restore();
+    } else if (this.core.combo >= 3) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(253, 224, 71, 0.28)';
+      ctx.lineWidth = 6;
+      ctx.strokeRect(0, 0, w, h);
+      ctx.restore();
+    }
+
+    // 左上角暂停键
+    this.ui.drawButton(ctx, {
+      id: 'hud_pause',
+      rect: { x: 14, y: 40, w: 44, h: 44 },
+      label: 'II',
+      icon: 'pause',
+      bgTop: '#FBBF24',
+      bgBottom: '#D97706',
+      lipColor: '#78350F',
+      outlineColor: '#FFFBEB',
+      radius: 12,
+      onClick: () => this.core.togglePause(),
+    });
+
+    // 右上角静音按钮
+    this.drawMuteButton(ctx, w - 58, 40);
+
+    // 顶部中央主计分牌（暖白质感圆角牌 + 右缘圆形层数牌，还原视频 00:01）
+    const boardW = 136;
+    const boardH = 66;
+    const boardX = cx - boardW / 2;
+    const boardY = 30;
+
+    ctx.save();
+    roundRectPath(ctx, boardX, boardY + 4, boardW, boardH, 16);
+    ctx.fillStyle = 'rgba(24, 10, 4, 0.45)';
+    ctx.fill();
+
+    roundRectPath(ctx, boardX, boardY, boardW, boardH, 16);
+    const sbGrad = ctx.createLinearGradient(boardX, boardY, boardX, boardY + boardH);
+    sbGrad.addColorStop(0, '#FFFFFF');
+    sbGrad.addColorStop(1, '#FDE68A');
+    ctx.fillStyle = sbGrad;
+    ctx.fill();
+    ctx.lineWidth = 2.4;
+    ctx.strokeStyle = '#D97706';
+    ctx.stroke();
+
+    ctx.font = '800 10px system-ui, "PingFang SC", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#92400E';
+    ctx.fillText('得分', cx, boardY + 13);
+
+    ctx.font = '900 28px system-ui, sans-serif';
+    ctx.fillStyle = '#3B1A08';
+    ctx.fillText(String(this.core.score), cx, boardY + 36);
+
+    ctx.font = '700 10px system-ui, "PingFang SC", sans-serif';
+    ctx.fillStyle = '#78350F';
+    ctx.fillText(
+      this.core.activeStage
+        ? `目标 ${this.core.stack.length}/${this.core.activeStage.targetHeight} 层`
+        : `最高 ${this.core.bestScore}`,
+      cx,
+      boardY + 56,
+    );
+
+    // 右下角层数圆形徽章
+    const badgeX = boardX + boardW + 6;
+    const badgeY = boardY + boardH - 14;
+    ctx.beginPath();
+    ctx.arc(badgeX, badgeY, 20, 0, Math.PI * 2);
+    ctx.fillStyle = '#EA580C';
+    ctx.fill();
+    ctx.lineWidth = 2.2;
+    ctx.strokeStyle = '#FFFBEB';
+    ctx.stroke();
+
+    ctx.font = '900 13px system-ui, sans-serif';
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillText(`${this.core.stack.length}`, badgeX, badgeY - 4);
+    ctx.font = '700 9px system-ui, "PingFang SC", sans-serif';
+    ctx.fillStyle = '#FEF3C7';
+    ctx.fillText('层', badgeX, badgeY + 8);
+    ctx.restore();
+
+    // 左上角星爆连击徽章
+    if (this.core.combo >= 1 && this.core.streakNoticeTimer > 0) {
+      this.drawStreakStarburst(ctx, 56, 128);
+    }
+
+    // 顶部左侧：第5块锚定自然稳固 / 道具护盾倒计时（下移留出与暂停键间距，分开独立显示）
+    let leftPillY = 114;
+    if (this.core.stabilizeTimer > 0 && !this.core.isCollapsing) {
+      const pillW = 104;
+      const ratio = Math.min(1, this.core.stabilizeTimer / this.core.stabilizeDuration);
+      roundRectPath(ctx, 12, leftPillY, pillW, 24, 12);
+      ctx.fillStyle = 'rgba(8, 51, 68, 0.86)';
+      ctx.fill();
+      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = '#67E8F9';
+      ctx.stroke();
+
+      roundRectPath(ctx, 16, leftPillY + 18, (pillW - 8) * ratio, 3, 1.5);
+      ctx.fillStyle = '#22D3EE';
+      ctx.fill();
+
+      ctx.font = '800 10px system-ui, "PingFang SC", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#ECFEFF';
+      ctx.fillText(`⚓ 塔身稳固 ${this.core.stabilizeTimer.toFixed(1)}秒`, 12 + pillW / 2, leftPillY + 10);
+      leftPillY += 28;
+    }
+
+    if (this.core.shieldBoostTimer > 0 && !this.core.isCollapsing) {
+      const pillW = 104;
+      const ratio = Math.min(1, this.core.shieldBoostTimer / this.core.shieldBoostDuration);
+      roundRectPath(ctx, 12, leftPillY, pillW, 24, 12);
+      ctx.fillStyle = 'rgba(14, 116, 144, 0.9)';
+      ctx.fill();
+      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = '#A5F3FC';
+      ctx.stroke();
+
+      roundRectPath(ctx, 16, leftPillY + 18, (pillW - 8) * ratio, 3, 1.5);
+      ctx.fillStyle = '#67E8F9';
+      ctx.fill();
+
+      ctx.font = '800 10px system-ui, "PingFang SC", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#ECFEFF';
+      ctx.fillText(`🛡 道具护盾 ${this.core.shieldBoostTimer.toFixed(1)}秒`, 12 + pillW / 2, leftPillY + 10);
+      leftPillY += 28;
+    }
+
+    let nextCenterPillY = 104;
+
+    if (this.core.honeyRushActive) {
+      roundRectPath(ctx, cx - 64, nextCenterPillY, 128, 22, 11);
+      ctx.fillStyle = '#D97706';
+      ctx.fill();
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = '#FEF08A';
+      ctx.stroke();
+
+      ctx.font = '900 10px system-ui, "PingFang SC", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#FFFBEB';
+      ctx.fillText('🍯 双倍蜂蜜冲刺中!', cx, nextCenterPillY + 11);
+      nextCenterPillY += 26;
+    }
+
+    if (this.core.honeyBoostDrops > 0 && !this.core.isCollapsing && !this.core.activeStage) {
+      roundRectPath(ctx, cx - 62, nextCenterPillY, 124, 20, 10);
+      ctx.fillStyle = 'rgba(180, 83, 9, 0.92)';
+      ctx.fill();
+      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = '#FDE047';
+      ctx.stroke();
+      ctx.font = '800 10px system-ui, "PingFang SC", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#FEF08A';
+      ctx.fillText(`🍯 道具双倍 ×${this.core.honeyBoostDrops}`, cx, nextCenterPillY + 10);
+      nextCenterPillY += 24;
+    }
+
+    if (this.core.magnetDropsRemaining > 0 && !this.core.isCollapsing) {
+      const magY = this.core.activeStage ? 142 : nextCenterPillY;
+      roundRectPath(ctx, cx - 56, magY, 112, 20, 10);
+      ctx.fillStyle = 'rgba(107, 33, 168, 0.9)';
+      ctx.fill();
+      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = '#E9D5FF';
+      ctx.stroke();
+      ctx.font = '800 10px system-ui, "PingFang SC", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#FAF5FF';
+      ctx.fillText(`🧲 磁吸剩余 ${this.core.magnetDropsRemaining} 次`, cx, magY + 10);
+      if (!this.core.activeStage) {
+        nextCenterPillY += 24;
+      }
+    }
+
+    if (this.core.glazeBoostRemaining > 0 && !this.core.isCollapsing && !this.core.activeStage) {
+      const glazeY = nextCenterPillY;
+      roundRectPath(ctx, cx - 58, glazeY, 116, 20, 10);
+      ctx.fillStyle = 'rgba(154, 52, 18, 0.9)';
+      ctx.fill();
+      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = '#FDBA74';
+      ctx.stroke();
+      ctx.font = '800 10px system-ui, "PingFang SC", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#FFFBEB';
+      ctx.fillText(`◎ 糖霜连出 ×${this.core.glazeBoostRemaining}`, cx, glazeY + 10);
+    }
+
+    // 闯关进度条 / 模式文字 + 无尽模式动态机制阶段条
+    if (this.core.activeStage) {
+      const progRatio = Math.min(1, this.core.stack.length / this.core.activeStage.targetHeight);
+      const barW = 128;
+      const barX = cx - barW / 2;
+      const barY = this.core.honeyRushActive ? 128 : 104;
+      roundRectPath(ctx, barX, barY, barW, 6, 3);
+      ctx.fillStyle = 'rgba(20, 10, 5, 0.72)';
+      ctx.fill();
+      if (progRatio > 0) {
+        roundRectPath(ctx, barX, barY, Math.max(6, barW * progRatio), 6, 3);
+        ctx.fillStyle = '#34D399';
+        ctx.fill();
+      }
+      drawOutlinedText(
+        ctx,
+        this.core.activeModeName,
+        cx,
+        barY + 17,
+        '800 11px system-ui, "PingFang SC", sans-serif',
+        '#FDE68A',
+        '#3B1A08',
+        3,
+      );
+    } else {
+      const endlessPhase = this.core.getEndlessPhase();
+      if (endlessPhase && !this.core.isCollapsing) {
+        const hasHazard =
+          endlessPhase.windMax > 0 ||
+          endlessPhase.platterMoveAmp > 0 ||
+          endlessPhase.frictionOverride !== undefined ||
+          endlessPhase.gravityMult > 1;
+        const pillY = nextCenterPillY;
+        const pillW = 152;
+        roundRectPath(ctx, cx - pillW / 2, pillY, pillW, 20, 10);
+        ctx.fillStyle = hasHazard ? 'rgba(30, 41, 59, 0.88)' : 'rgba(69, 26, 3, 0.84)';
+        ctx.fill();
+        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = endlessPhase.windMax > 0
+          ? '#38BDF8'
+          : endlessPhase.platterMoveAmp > 0
+            ? '#FBBF24'
+            : 'rgba(253, 224, 71, 0.45)';
+        ctx.stroke();
+
+        const phaseLabel =
+          endlessPhase.phaseIndex === 0
+            ? `🍳 ${endlessPhase.title} · 5层开机制`
+            : `⚡ ${endlessPhase.title} · ${endlessPhase.badgeText}`;
+        drawFittedText(
+          ctx,
+          phaseLabel,
+          cx,
+          pillY + 10,
+          pillW - 12,
+          '800 9.5px system-ui, "PingFang SC", sans-serif',
+          hasHazard ? '#E0F2FE' : '#FDE68A',
+          'center',
+        );
+      }
+    }
+
+    // 左侧重心平衡仪（下移拉开与顶部按钮间距并放大卡片尺寸）
+    if (this.core.stack.length >= 2 && this.core.streakNoticeTimer <= 0) {
+      const balanceY = leftPillY > 114 ? leftPillY + 4 : 114;
+      this.drawBalanceIndicator(ctx, 12, balanceY);
+    }
+
+    // 右侧风力风向标（下移拉开与静音键间距并放大卡片尺寸，兼容闯关/无尽/工坊风力）
+    if (this.core.getActiveWindMax() > 0) {
+      this.drawWindIndicator(ctx, w - 12, 114);
+    }
+
+    // 底部区域（已移除多余的"点击投放"按钮，点击画面任意空白处即可投放）
+    if (this.core.state === 'PLAYING' && !this.core.isCollapsing) {
+      if (!this.core.activeStage) {
+        if (this.core.stack.length === 0) {
+          drawOutlinedText(
+            ctx,
+            '轻触上方画面任意处即可投放披萨',
+            cx,
+            574,
+            '700 11px system-ui, "PingFang SC", sans-serif',
+            '#FDE68A',
+            '#2B1005',
+            3,
+          );
+        }
+
+        // 无尽道具栏下移到托盘下方（y=592），避免误触且画面更通透
+        const boosterDefs: Array<{
+          type: BoosterType;
+          title: string;
+          active: boolean;
+          color: string;
+        }> = [
+          { type: 'shield', title: '护盾', active: this.core.shieldBoostTimer > 0, color: '#22D3EE' },
+          { type: 'honey', title: '双倍', active: this.core.honeyBoostDrops > 0, color: '#FDE047' },
+          {
+            type: 'glaze',
+            title: '糖霜环',
+            active: Boolean(this.core.boosterGlazeRing?.active) || this.core.glazeBoostRemaining > 0,
+            color: '#FB923C',
+          },
+          { type: 'magnet', title: '磁吸', active: this.core.magnetDropsRemaining > 0, color: '#C084FC' },
+        ];
+        const slotW = 80;
+        const slotGap = 7;
+        const slotStartX = (w - (slotW * 4 + slotGap * 3)) / 2;
+
+        boosterDefs.forEach((b, idx) => {
+          const runCount = this.core.runBoosters[b.type];
+          const hasRunStock = runCount > 0;
+          const hadSupply = this.core.boosters[b.type] > 0;
+          const bx = slotStartX + idx * (slotW + slotGap);
+          this.ui.drawButton(ctx, {
+            id: `hud_boost_${b.type}`,
+            rect: { x: bx, y: 592, w: slotW, h: 48 },
+            label: b.title,
+            subLabel: hasRunStock ? `可用 ×${runCount}` : hadSupply ? '已用完' : '无库存',
+            bgTop: b.active ? '#0E7490' : hasRunStock ? '#78350F' : '#2D1408',
+            bgBottom: b.active ? '#164E63' : hasRunStock ? '#451A03' : '#1A0B04',
+            lipColor: '#160903',
+            outlineColor: b.active ? b.color : hasRunStock ? '#FBBF24' : 'rgba(253, 224, 71, 0.28)',
+            textColor: hasRunStock || b.active ? '#FFFBEB' : '#9CA3AF',
+            fontSize: 12,
+            radius: 11,
+            onClick: () => {
+              this.core.useRunBooster(b.type);
+            },
+          });
+        });
+      }
+
+      // 第一关「新手试营业」专属交互教学卡片（稳居餐盘下方实木桌面区）
+      if (this.core.activeStage?.id === 1 && this.core.stageGuideBanner) {
+        const banner = this.core.stageGuideBanner;
+        const cardX = 16;
+        const cardY = 588;
+        const cardW = w - 32;
+        const cardH = 52;
+        const fade = banner.timer < 0.4 ? Math.max(0, banner.timer / 0.4) : 1;
+
+        ctx.save();
+        ctx.globalAlpha = fade;
+        roundRectPath(ctx, cardX, cardY, cardW, cardH, 12);
+        ctx.fillStyle = 'rgba(36, 16, 6, 0.92)';
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = banner.accent;
+        ctx.stroke();
+
+        roundRectPath(ctx, cardX + 6, cardY + 8, 4, cardH - 16, 2);
+        ctx.fillStyle = banner.accent;
+        ctx.fill();
+
+        drawFittedText(
+          ctx,
+          banner.title,
+          cardX + 18,
+          cardY + 17,
+          cardW - 30,
+          '900 12.5px system-ui, "PingFang SC", sans-serif',
+          banner.accent,
+          'left',
+        );
+        drawFittedText(
+          ctx,
+          banner.detail,
+          cardX + 18,
+          cardY + 37,
+          cardW - 30,
+          '700 11px system-ui, "PingFang SC", sans-serif',
+          '#FFFBEB',
+          'left',
+        );
+        ctx.restore();
+      }
+
+      // 第一关 3 秒无操作时在桌面下方显示轻触提示
+      if (
+        this.core.activeStage?.id === 1 &&
+        this.core.stage1IdleTimer >= 3.0 &&
+        !this.core.fallingPizza.active
+      ) {
+        const bob = Math.sin(this.core.elapsedTime * 7) * 3;
+        drawOutlinedText(
+          ctx,
+          '👆 轻触屏幕任意位置即可投放披萨',
+          cx,
+          654 + bob,
+          '800 11.5px system-ui, "PingFang SC", sans-serif',
+          '#FEF08A',
+          '#3B1A08',
+          3,
+        );
+      }
+    }
+  }
+
+  private drawStreakStarburst(ctx: CanvasRenderingContext2D, cx: number, cy: number): void {
+    const combo = this.core.combo;
+    const mod = combo % 3 === 0 ? 3 : combo % 3;
+    const remain = 3 - mod;
+
+    ctx.save();
+    ctx.translate(cx, cy);
+
+    // 12 齿金色星爆底徽
+    ctx.beginPath();
+    const spikes = 12;
+    for (let i = 0; i < spikes * 2; i++) {
+      const a = (i * Math.PI) / spikes;
+      const r = i % 2 === 0 ? 34 : 26;
+      if (i === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+      else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+    }
+    ctx.closePath();
+    ctx.fillStyle = combo >= 3 ? '#F59E0B' : '#FEF3C7';
+    ctx.fill();
+    ctx.lineWidth = 2.2;
+    ctx.strokeStyle = '#D97706';
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '900 9px system-ui, "PingFang SC", sans-serif';
+    ctx.fillStyle = '#92400E';
+    ctx.fillText('连击', 0, -10);
+
+    ctx.font = '900 15px system-ui, "PingFang SC", sans-serif';
+    ctx.fillStyle = '#3B1A08';
+    ctx.fillText(combo >= 3 ? `${combo}连` : `${mod}/3`, 0, 6);
+
+    // 下方提示小条
+    roundRectPath(ctx, -44, 28, 88, 18, 9);
+    ctx.fillStyle = '#3B1A08';
+    ctx.fill();
+    ctx.font = '800 9px system-ui, "PingFang SC", sans-serif';
+    ctx.fillStyle = '#FDE047';
+    ctx.fillText(combo >= 3 ? '双倍得分中!' : `差 ${remain} 次双倍`, 0, 37);
+
+    ctx.restore();
+  }
+
+  private drawWindIndicator(ctx: CanvasRenderingContext2D, rightX: number, y: number): void {
+    const wind = this.core.currentWind;
+    const absW = Math.round(Math.abs(wind));
+    const dirArrow = wind > 10 ? '→→' : wind < -10 ? '←←' : '·';
+    const cardW = 96;
+    const cardH = 44;
+    const cardX = rightX - cardW;
+    const strongGust = absW >= 55;
+    const pulseAlpha = strongGust ? 0.65 + 0.35 * Math.sin(this.core.elapsedTime * 7) : 0.85;
+
+    ctx.save();
+    roundRectPath(ctx, cardX, y, cardW, cardH, 10);
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.86)';
+    ctx.fill();
+    ctx.lineWidth = strongGust ? 2.2 : 1.6;
+    ctx.strokeStyle = strongGust
+      ? `rgba(125, 211, 252, ${pulseAlpha})`
+      : 'rgba(56, 189, 248, 0.85)';
+    ctx.stroke();
+
+    drawFittedText(
+      ctx,
+      `风力 ${dirArrow} ${absW}`,
+      cardX + cardW / 2,
+      y + 13,
+      cardW - 10,
+      '900 11.5px system-ui, "PingFang SC", sans-serif',
+      strongGust ? '#7DD3FC' : '#E0F2FE',
+      'center',
+    );
+
+    const barW = cardW - 14;
+    const barH = 12;
+    const barX = cardX + 7;
+    const barY = y + 24;
+    roundRectPath(ctx, barX, barY, barW, barH, 6);
+    ctx.fillStyle = 'rgba(2, 6, 23, 0.85)';
+    ctx.fill();
+    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.6)';
+    ctx.stroke();
+
+    // 中线零点刻度
+    ctx.fillStyle = 'rgba(224, 242, 254, 0.55)';
+    ctx.fillRect(barX + barW / 2 - 1, barY + 1, 2, barH - 2);
+
+    const maxW = this.core.getActiveWindMax() || 100;
+    const norm = Math.max(-1, Math.min(1, wind / maxW));
+    const fillW = Math.abs(norm) * (barW / 2 - 3);
+    ctx.fillStyle = strongGust ? '#60A5FA' : '#38BDF8';
+    if (norm >= 0) {
+      ctx.fillRect(barX + barW / 2 + 1, barY + 2.5, fillW, barH - 5);
+    } else {
+      ctx.fillRect(barX + barW / 2 - 1 - fillW, barY + 2.5, fillW, barH - 5);
+    }
+    ctx.restore();
+  }
+
+  private drawBalanceIndicator(ctx: CanvasRenderingContext2D, x: number, y: number): void {
+    const danger = this.core.wobbleDanger;
+    const cardW = 92;
+    const cardH = 44;
+    const normTilt = Math.max(-1, Math.min(1, this.core.towerAngle / CRITICAL_TILT_RAD));
+    const dangerPulse = danger > 0.65 ? 0.65 + 0.35 * Math.sin(this.core.elapsedTime * 10) : 1;
+
+    ctx.save();
+    roundRectPath(ctx, x, y, cardW, cardH, 10);
+    ctx.fillStyle = danger > 0.65 ? 'rgba(69, 10, 10, 0.88)' : 'rgba(28, 13, 5, 0.86)';
+    ctx.fill();
+    ctx.lineWidth = danger > 0.65 ? 2.2 : 1.6;
+    ctx.strokeStyle = danger > 0.65 ? `rgba(248, 113, 113, ${dangerPulse})` : '#D97706';
+    ctx.stroke();
+
+    drawFittedText(
+      ctx,
+      danger > 0.65 ? '⚠️ 重心危险' : '⚖️ 平衡仪',
+      x + cardW / 2,
+      y + 13,
+      cardW - 10,
+      '900 11.5px system-ui, "PingFang SC", sans-serif',
+      danger > 0.65 ? '#FCA5A5' : '#FEF3C7',
+      'center',
+    );
+
+    const barW = cardW - 14;
+    const barH = 12;
+    const barX = x + 7;
+    const barY = y + 24;
+    roundRectPath(ctx, barX, barY, barW, barH, 6);
+    ctx.fillStyle = 'rgba(12, 6, 3, 0.9)';
+    ctx.fill();
+    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = danger > 0.65 ? '#EF4444' : '#92400E';
+    ctx.stroke();
+
+    // 绿区中心安全带
+    ctx.fillStyle = 'rgba(52, 211, 153, 0.45)';
+    ctx.fillRect(barX + barW / 2 - 10, barY + 2, 20, barH - 4);
+
+    const pointerX = barX + barW / 2 + normTilt * (barW / 2 - 5);
+    ctx.beginPath();
+    ctx.arc(pointerX, barY + barH / 2, 5.5, 0, Math.PI * 2);
+    ctx.fillStyle = danger > 0.65 ? '#EF4444' : '#FDE047';
+    ctx.fill();
+    ctx.strokeStyle = '#3B1A08';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  private drawRoundSummaryModal(ctx: CanvasRenderingContext2D): void {
+    const w = LOGICAL_WIDTH;
+    const h = LOGICAL_HEIGHT;
+    const cx = w / 2;
+    const stage = this.core.activeStage;
+    const stars = this.core.lastClearedStars;
+    const showDoubleBtn = this.core.score > 0 && !this.core.doubleClaimedThisRun;
+
+    this.ui.registerButton({
+      id: 'rs_blocker',
+      rect: { x: 0, y: 0, w, h },
+      label: '',
+      bgTop: '',
+      bgBottom: '',
+      lipColor: '',
+      onClick: () => {},
+    });
+
+    ctx.save();
+    this.fillViewport(ctx, 'rgba(15, 8, 4, 0.72)');
+
+    const mw = 316;
+    const mh = showDoubleBtn ? 454 : 400;
+    const mx = cx - mw / 2;
+    const my = showDoubleBtn ? 104 : 130;
+
+    roundRectPath(ctx, mx, my, mw, mh, 24);
+    ctx.fillStyle = 'rgba(34, 14, 6, 0.9)';
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = 'rgba(52, 211, 153, 0.8)';
+    ctx.stroke();
+
+    roundRectPath(ctx, cx - 96, my - 15, 192, 30, 15);
+    ctx.fillStyle = '#059669';
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = '#A7F3D0';
+    ctx.stroke();
+
+    ctx.font = '900 12px system-ui, "PingFang SC", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillText('订单完美出餐！', cx, my);
+
+    for (let i = 0; i < 3; i++) {
+      drawStarIcon(ctx, cx - 44 + i * 44, my + 52, 17, i < stars);
+    }
+
+    drawOutlinedText(
+      ctx,
+      String(this.core.score),
+      cx,
+      my + 102,
+      '900 38px system-ui, sans-serif',
+      '#FFFFFF',
+      '#1A0A03',
+      4.5,
+    );
+
+    drawFittedText(
+      ctx,
+      this.core.doubleClaimedThisRun
+        ? '★ 已领取双倍结算奖励！'
+        : stage
+          ? `第 ${stage.id} 关 · ${stage.name} (3星线 ${stage.threeStarScore})`
+          : '',
+      cx,
+      my + 134,
+      mw - 28,
+      '700 12px system-ui, "PingFang SC", sans-serif',
+      this.core.doubleClaimedThisRun ? '#34D399' : '#FDE68A',
+      'center',
+    );
+
+    const stats = [
+      { label: '完成层数', val: `${this.core.stack.length}` },
+      { label: '最高连击', val: `${this.core.maxCombo}连` },
+      { label: '精准率', val: `${this.core.getAccuracyPct()}%` },
+    ];
+    const statW = 86;
+    const statGap = 9;
+    const statStartX = cx - (statW * 3 + statGap * 2) / 2;
+    stats.forEach((st, idx) => {
+      const sx = statStartX + idx * (statW + statGap);
+      const sy = my + 154;
+      roundRectPath(ctx, sx, sy, statW, 58, 12);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
+      ctx.fill();
+      ctx.lineWidth = 1.2;
+      ctx.strokeStyle = 'rgba(253, 224, 71, 0.25)';
+      ctx.stroke();
+
+      ctx.font = '700 10px system-ui, "PingFang SC", sans-serif';
+      ctx.fillStyle = '#FDBA74';
+      ctx.fillText(st.label, sx + statW / 2, sy + 17);
+
+      ctx.font = '900 18px system-ui, sans-serif';
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillText(st.val, sx + statW / 2, sy + 40);
+    });
+
+    const nextStage = stage ? CAMPAIGN_STAGES.find((s) => s.id === stage.id + 1) : undefined;
+    let btnY = my + 228;
+
+    if (showDoubleBtn) {
+      this.ui.drawButton(ctx, {
+        id: 'rs_double_ad',
+        rect: { x: mx + 22, y: btnY, w: mw - 44, h: 46 },
+        label: '★ 看广告得分翻倍 (×2)',
+        bgTop: '#FBBF24',
+        bgBottom: '#D97706',
+        lipColor: '#78350F',
+        outlineColor: '#FFFBEB',
+        fontSize: 14,
+        radius: 23,
+        onClick: () => {
+          this.platform.playSound('click');
+          void this.core.doubleScoreWithAd();
+        },
+      });
+      btnY += 56;
+    }
+
+    this.ui.drawButton(ctx, {
+      id: 'rs_next',
+      rect: { x: mx + 22, y: btnY, w: mw - 44, h: 50 },
+      label: nextStage ? `下一关 · ${nextStage.name}` : '已全部通关 · 返回选关',
+      bgTop: '#34D399',
+      bgBottom: '#059669',
+      lipColor: '#064E3B',
+      outlineColor: '#D1FAE5',
+      fontSize: 15,
+      radius: 25,
+      onClick: () => {
+        this.platform.playSound('click');
+        void this.core.advanceAfterStageClear();
+      },
+    });
+    btnY += 62;
+
+    const halfBtnW = (mw - 54) / 2;
+    this.ui.drawButton(ctx, {
+      id: 'rs_retry',
+      rect: { x: mx + 22, y: btnY, w: halfBtnW, h: 44 },
+      label: '重玩刷星',
+      bgTop: '#FBBF24',
+      bgBottom: '#D97706',
+      lipColor: '#78350F',
+      fontSize: 14,
+      radius: 12,
+      onClick: () => {
+        this.platform.playSound('click');
+        void this.core.retryWithTransitionAd();
+      },
+    });
+
+    this.ui.drawButton(ctx, {
+      id: 'rs_stages',
+      rect: { x: mx + 32 + halfBtnW, y: btnY, w: halfBtnW, h: 44 },
+      label: '关卡列表',
+      bgTop: '#94A3B8',
+      bgBottom: '#475569',
+      lipColor: '#1E293B',
+      fontSize: 14,
+      radius: 12,
+      onClick: () => {
+        this.platform.playSound('click');
+        this.core.openStageSelect();
+      },
+    });
+
+    ctx.restore();
+  }
+
+  private drawPauseModal(ctx: CanvasRenderingContext2D): void {
+    const w = LOGICAL_WIDTH;
+    const h = LOGICAL_HEIGHT;
+    const cx = w / 2;
+
+    // 拦截下层按钮点击
+    this.ui.registerButton({
+      id: 'pause_blocker',
+      rect: { x: 0, y: 0, w, h },
+      label: '',
+      bgTop: '',
+      bgBottom: '',
+      lipColor: '',
+      onClick: () => {},
+    });
+
+    ctx.save();
+    this.fillViewport(ctx, 'rgba(12, 6, 3, 0.76)');
+
+    // 参照图3：暖深棕圆角卡片 + 白色外框 + 顶部悬浮 PAUSED 胶囊
+    const mw = 316;
+    const mh = 432;
+    const mx = cx - mw / 2;
+    const my = 122;
+
+    roundRectPath(ctx, mx, my, mw, mh, 24);
+    ctx.fillStyle = 'rgba(34, 17, 7, 0.94)';
+    ctx.fill();
+    ctx.lineWidth = 2.2;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+    ctx.stroke();
+
+    // 顶部 PAUSED 胶囊
+    roundRectPath(ctx, cx - 64, my - 18, 128, 36, 18);
+    ctx.fillStyle = '#5C3110';
+    ctx.fill();
+    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = '#D97706';
+    ctx.stroke();
+
+    ctx.font = '900 15px system-ui, "PingFang SC", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#FCD34D';
+    ctx.fillText('游戏暂停', cx, my);
+
+    // 亮橙立体继续大按钮
+    this.ui.drawButton(ctx, {
+      id: 'pause_resume',
+      rect: { x: mx + 20, y: my + 34, w: mw - 40, h: 52 },
+      label: '▶  继续游戏',
+      bgTop: '#FB923C',
+      bgBottom: '#EA580C',
+      lipColor: '#9A3412',
+      outlineColor: '#FEF3C7',
+      fontSize: 17,
+      radius: 26,
+      onClick: () => this.core.togglePause(),
+    });
+
+    // 2x2 开关网格：背景音乐 / 游戏音效 / 高对比度 / 减弱动效
+    const musicOn = this.platform.isMusicEnabled();
+    const sfxOn = this.platform.isSfxEnabled();
+    const hcOn = this.core.highContrast;
+    const rmOn = this.core.reducedMotion;
+
+    const gridGap = 10;
+    const tileW = (mw - 40 - gridGap) / 2;
+    const tileH = 62;
+    const toggles: Array<{ id: string; title: string; on: boolean; onClick: () => void }> = [
+      {
+        id: 'pause_music',
+        title: '♫ 背景音乐',
+        on: musicOn,
+        onClick: () => {
+          this.platform.setMusicEnabled(!musicOn);
+          this.platform.playSound('click');
+        },
+      },
+      {
+        id: 'pause_sfx',
+        title: '🔊 游戏音效',
+        on: sfxOn,
+        onClick: () => {
+          this.platform.setSfxEnabled(!sfxOn);
+          if (!sfxOn) this.platform.playSound('click');
+        },
+      },
+      {
+        id: 'pause_hc',
+        title: '◐ 高对比度',
+        on: hcOn,
+        onClick: () => {
+          this.core.toggleHighContrast();
+          this.platform.playSound('click');
+        },
+      },
+      {
+        id: 'pause_rm',
+        title: '≋ 减弱动效',
+        on: rmOn,
+        onClick: () => {
+          this.core.toggleReducedMotion();
+          this.platform.playSound('click');
+        },
+      },
+    ];
+
+    toggles.forEach((tg, idx) => {
+      const col = idx % 2;
+      const row = Math.floor(idx / 2);
+      const tx = mx + 20 + col * (tileW + gridGap);
+      const ty = my + 102 + row * (tileH + gridGap);
+
+      this.ui.registerButton({
+        id: tg.id,
+        rect: { x: tx, y: ty, w: tileW, h: tileH },
+        label: '',
+        bgTop: '',
+        bgBottom: '',
+        lipColor: '',
+        onClick: tg.onClick,
+      });
+
+      const pressed = this.ui.isPressed(tg.id);
+      roundRectPath(ctx, tx, ty + (pressed ? 2 : 0), tileW, tileH, 14);
+      ctx.fillStyle = 'rgba(72, 42, 18, 0.85)';
+      ctx.fill();
+      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = tg.on ? 'rgba(245, 158, 11, 0.72)' : 'rgba(148, 163, 184, 0.38)';
+      ctx.stroke();
+
+      ctx.font = '800 12px system-ui, "PingFang SC", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#FFFBEB';
+      ctx.fillText(tg.title, tx + tileW / 2, ty + (pressed ? 2 : 0) + 21);
+
+      // 开/关 小胶囊
+      const pillW = 46;
+      const pillH = 18;
+      roundRectPath(ctx, tx + tileW / 2 - pillW / 2, ty + (pressed ? 2 : 0) + 36, pillW, pillH, 9);
+      ctx.fillStyle = tg.on ? '#EA580C' : '#475569';
+      ctx.fill();
+      ctx.font = '900 10px system-ui, "PingFang SC", sans-serif';
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillText(tg.on ? '开' : '关', tx + tileW / 2, ty + (pressed ? 2 : 0) + 45);
+    });
+
+    // 玩法指南按钮
+    this.ui.drawButton(ctx, {
+      id: 'pause_howto',
+      rect: { x: mx + 20, y: my + 244, w: mw - 40, h: 46 },
+      label: '?  玩法指南',
+      bgTop: 'rgba(69, 41, 18, 0.96)',
+      bgBottom: 'rgba(48, 27, 11, 0.96)',
+      lipColor: '#1E0E05',
+      outlineColor: 'rgba(217, 119, 6, 0.75)',
+      textColor: '#FFFBEB',
+      fontSize: 13,
+      radius: 23,
+      onClick: () => {
+        this.platform.playSound('click');
+        this.core.openHowToPlay('PAUSED');
+      },
+    });
+
+    // 重新开始按钮
+    this.ui.drawButton(ctx, {
+      id: 'pause_restart',
+      rect: { x: mx + 20, y: my + 300, w: mw - 40, h: 46 },
+      label: '↻  重新开始',
+      bgTop: 'rgba(69, 41, 18, 0.96)',
+      bgBottom: 'rgba(48, 27, 11, 0.96)',
+      lipColor: '#1E0E05',
+      outlineColor: 'rgba(217, 119, 6, 0.75)',
+      textColor: '#FFFBEB',
+      fontSize: 13,
+      radius: 23,
+      onClick: () => {
+        this.platform.playSound('click');
+        this.core.restartCurrentGame();
+      },
+    });
+
+    // 底部得分、层数与返回主页链接
+    ctx.font = '800 11px system-ui, "PingFang SC", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#D6D3D1';
+    ctx.fillText(`得分 ${this.core.score}  ·  ${this.core.stack.length} 层`, cx, my + 368);
+
+    this.ui.drawButton(ctx, {
+      id: 'pause_home',
+      rect: { x: cx - 72, y: my + 382, w: 144, h: 40 },
+      label: '返回主界面',
+      bgTop: '#64748B',
+      bgBottom: '#334155',
+      lipColor: '#1E293B',
+      fontSize: 12,
+      radius: 12,
+      onClick: () => {
+        this.platform.playSound('click');
+        this.core.returnToTitle();
+      },
+    });
+
+    ctx.restore();
+  }
+
+  private drawHowToPlayModal(ctx: CanvasRenderingContext2D): void {
+    const w = LOGICAL_WIDTH;
+    const h = LOGICAL_HEIGHT;
+    const cx = w / 2;
+
+    this.ui.registerButton({
+      id: 'htp_blocker',
+      rect: { x: 0, y: 0, w, h },
+      label: '',
+      bgTop: '',
+      bgBottom: '',
+      lipColor: '',
+      onClick: () => {},
+    });
+
+    ctx.save();
+    this.fillViewport(ctx, 'rgba(10, 5, 2, 0.84)');
+
+    const mw = 326;
+    const mh = 516;
+    const mx = cx - mw / 2;
+    const my = 80;
+
+    roundRectPath(ctx, mx, my, mw, mh, 24);
+    ctx.fillStyle = 'rgba(30, 15, 6, 0.96)';
+    ctx.fill();
+    ctx.lineWidth = 2.2;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.88)';
+    ctx.stroke();
+
+    // 顶部悬浮标题胶囊
+    roundRectPath(ctx, cx - 76, my - 18, 152, 36, 18);
+    ctx.fillStyle = '#5C3110';
+    ctx.fill();
+    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = '#D97706';
+    ctx.stroke();
+
+    ctx.font = '900 15px system-ui, "PingFang SC", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#FCD34D';
+    ctx.fillText('玩法指南', cx, my);
+
+    const rules = [
+      {
+        icon: '↓',
+        title: '点击屏幕 · 精准投放',
+        line1: '看准摆动时机点击屏幕或按下空格，',
+        line2: '将披萨稳稳叠进下方白色光圈中心。',
+      },
+      {
+        icon: '双倍',
+        title: '3连完美 · 双倍蜂蜜冲刺',
+        line1: '连续 3 次完美居中叠放触发双倍冲刺，',
+        line2: '所有落盘与机制奖励得分全部翻倍！',
+      },
+      {
+        icon: '⚓',
+        title: '每第 5 块 · 锚定披萨稳塔',
+        line1: '宽大厚重，瞬间扶正倾斜高塔并亮起护盾，',
+        line2: '额外奖励 +50 分（冲刺中 +100 分）。',
+      },
+      {
+        icon: '◎',
+        title: '穿过空中金色糖霜环',
+        line1: '接住空中不断缩小的金色糖霜环加速下坠，',
+        line2: '环缩得越小奖励越高（+75 至 +150 分）。',
+      },
+    ];
+
+    rules.forEach((rule, idx) => {
+      const cardX = mx + 18;
+      const cardY = my + 32 + idx * 92;
+      const cardW = mw - 36;
+      const cardH = 82;
+
+      roundRectPath(ctx, cardX, cardY, cardW, cardH, 14);
+      ctx.fillStyle = 'rgba(61, 35, 16, 0.78)';
+      ctx.fill();
+      ctx.lineWidth = 1.2;
+      ctx.strokeStyle = 'rgba(217, 119, 6, 0.55)';
+      ctx.stroke();
+
+      // 左侧金色圆框图标
+      const icx = cardX + 30;
+      const icy = cardY + cardH / 2;
+      ctx.beginPath();
+      ctx.arc(icx, icy, 19, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(120, 53, 15, 0.5)';
+      ctx.fill();
+      ctx.lineWidth = 1.8;
+      ctx.strokeStyle = '#F59E0B';
+      ctx.stroke();
+
+      ctx.font = rule.icon.length > 1
+        ? '900 12px system-ui, "PingFang SC", sans-serif'
+        : '900 15px system-ui, "PingFang SC", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#FCD34D';
+      ctx.fillText(rule.icon, icx, icy + 1);
+
+      // 右侧标题与两行描述（自动换行防溢出）
+      const maxRuleW = cardW - 72;
+      drawFittedText(
+        ctx,
+        rule.title,
+        cardX + 60,
+        cardY + 21,
+        maxRuleW,
+        '900 13px system-ui, "PingFang SC", sans-serif',
+        '#FFFFFF',
+        'left',
+      );
+
+      drawWrappedText(
+        ctx,
+        `${rule.line1}${rule.line2}`,
+        cardX + 60,
+        cardY + 43,
+        maxRuleW,
+        16,
+        '600 11px system-ui, "PingFang SC", sans-serif',
+        '#E7E5E4',
+        'left',
+        2,
+      );
+    });
+
+    // 底部亮橙主按钮
+    this.ui.drawButton(ctx, {
+      id: 'htp_got_it',
+      rect: { x: mx + 20, y: my + 408, w: mw - 40, h: 52 },
+      label: '我知道了',
+      bgTop: '#FB923C',
+      bgBottom: '#EA580C',
+      lipColor: '#9A3412',
+      outlineColor: '#FEF3C7',
+      fontSize: 17,
+      radius: 26,
+      onClick: () => {
+        this.platform.playSound('click');
+        this.core.closeHowToPlay();
+      },
+    });
+
+    // 底部返回文字按钮
+    this.ui.registerButton({
+      id: 'htp_back_link',
+      rect: { x: cx - 72, y: my + 466, w: 144, h: 44 },
+      label: '',
+      bgTop: '',
+      bgBottom: '',
+      lipColor: '',
+      onClick: () => {
+        this.platform.playSound('click');
+        this.core.closeHowToPlay();
+      },
+    });
+
+    ctx.font = '800 12px system-ui, "PingFang SC", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = this.ui.isPressed('htp_back_link') ? '#FDE047' : '#D6D3D1';
+    ctx.fillText(
+      this.core.howToPlayReturnState === 'PAUSED' ? '← 返回暂停' : '← 返回',
+      cx,
+      my + 486,
+    );
+
+    ctx.restore();
+  }
+
+  private drawLabScreen(ctx: CanvasRenderingContext2D): void {
+    const w = LOGICAL_WIDTH;
+    const h = LOGICAL_HEIGHT;
+    const cx = w / 2;
+
+    ctx.save();
+    this.fillViewport(ctx, 'rgba(20, 10, 5, 0.88)');
+
+    this.ui.drawButton(ctx, {
+      id: 'lab_back',
+      rect: { x: 14, y: 26, w: 66, h: 44 },
+      label: '返回',
+      bgTop: '#94A3B8',
+      bgBottom: '#475569',
+      lipColor: '#1E293B',
+      fontSize: 14,
+      radius: 12,
+      onClick: () => {
+        this.platform.playSound('click');
+        this.core.returnToTitle();
+      },
+    });
+
+    drawOutlinedText(
+      ctx,
+      '趣味工坊',
+      cx + 12,
+      48,
+      '900 20px system-ui, "PingFang SC", sans-serif',
+      '#FDE047',
+      '#3B1A08',
+      4,
+    );
+
+    const cfg = this.core.customConfig;
+    const activeMode = Math.max(0, Math.min(this.core.presets.length - 1, cfg.labMode ?? 0));
+    const activePreset = this.core.presets[activeMode];
+
+    const presetW = 78;
+    const presetGap = 8;
+    const presetStartX = (w - (presetW * 4 + presetGap * 3)) / 2;
+    this.core.presets.forEach((p, idx) => {
+      const px = presetStartX + idx * (presetW + presetGap);
+      const isSelected = activeMode === idx;
+      this.ui.drawButton(ctx, {
+        id: `lab_preset_${idx}`,
+        rect: { x: px, y: 82, w: presetW, h: 44 },
+        label: p.name.slice(0, 4),
+        bgTop: isSelected ? '#FB923C' : '#78350F',
+        bgBottom: isSelected ? '#EA580C' : '#451A03',
+        lipColor: isSelected ? '#9A3412' : '#260E02',
+        outlineColor: isSelected ? '#FEF08A' : 'rgba(253, 224, 71, 0.35)',
+        textColor: isSelected ? '#FFFFFF' : '#FDE68A',
+        fontSize: 12,
+        radius: 10,
+        onClick: () => {
+          this.platform.playSound('click');
+          this.core.selectLabPreset(idx);
+        },
+      });
+    });
+
+    const panelX = 18;
+    const panelY = 136;
+    const panelW = w - 36;
+    const panelH = 314;
+
+    roundRectPath(ctx, panelX, panelY, panelW, panelH, 18);
+    ctx.fillStyle = '#2A1409';
+    ctx.fill();
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = '#92400E';
+    ctx.stroke();
+
+    // 模式专属特色提示条（区分四大玩法类型）
+    roundRectPath(ctx, panelX + 12, panelY + 10, panelW - 24, 24, 8);
+    ctx.fillStyle = 'rgba(251, 191, 36, 0.14)';
+    ctx.fill();
+    drawFittedText(
+      ctx,
+      `${activePreset.name} · ${activePreset.tag}`,
+      panelX + panelW / 2,
+      panelY + 22,
+      panelW - 36,
+      '800 11px system-ui, "PingFang SC", sans-serif',
+      '#FDE047',
+      'center',
+    );
+
+    const sliderX = panelX + 18;
+    const sliderW = panelW - 36;
+
+    const triggerSliderTick = () => {
+      const now = this.platform.now();
+      if (now - this.lastSliderSoundTime > 65) {
+        this.platform.playSound('slider');
+        this.lastSliderSoundTime = now;
+      }
+    };
+
+    interface LabSliderDef {
+      id: string;
+      label: string;
+      valueText: string;
+      min: number;
+      max: number;
+      value: number;
+      accentColor: string;
+      onChange: (v: number) => void;
+    }
+
+    const sliderGravity = (label = '重力倍率', min = 0.55, max = 2.4): LabSliderDef => ({
+      id: `sl_gravity_${activeMode}`,
+      label,
+      valueText: `${cfg.gravity.toFixed(2)}倍`,
+      min,
+      max,
+      value: cfg.gravity,
+      accentColor: '#EF4444',
+      onChange: (v) => {
+        cfg.gravity = Math.round(v * 20) / 20;
+        this.core.saveCustomConfig();
+        triggerSliderTick();
+      },
+    });
+    const sliderWobbleSpeed = (label = '钟摆摆速', min = 1.2, max = 3.8): LabSliderDef => ({
+      id: `sl_wobble_speed_${activeMode}`,
+      label,
+      valueText: `${cfg.wobbleSpeed.toFixed(1)} 弧度/秒`,
+      min,
+      max,
+      value: cfg.wobbleSpeed,
+      accentColor: '#F59E0B',
+      onChange: (v) => {
+        cfg.wobbleSpeed = Math.round(v * 10) / 10;
+        this.core.saveCustomConfig();
+        triggerSliderTick();
+      },
+    });
+    const sliderWobbleRange = (label = '摆动幅度'): LabSliderDef => ({
+      id: `sl_wobble_range_${activeMode}`,
+      label,
+      valueText: `${Math.round(cfg.wobbleRange)} 像素`,
+      min: 70,
+      max: 130,
+      value: cfg.wobbleRange,
+      accentColor: '#10B981',
+      onChange: (v) => {
+        cfg.wobbleRange = Math.round(v);
+        this.core.saveCustomConfig();
+        triggerSliderTick();
+      },
+    });
+    const sliderFriction = (label = '饼底摩擦力', min = 0.45, max = 1.5): LabSliderDef => ({
+      id: `sl_friction_${activeMode}`,
+      label,
+      valueText: `${cfg.friction.toFixed(2)}`,
+      min,
+      max,
+      value: cfg.friction,
+      accentColor: '#3B82F6',
+      onChange: (v) => {
+        cfg.friction = Math.round(v * 20) / 20;
+        this.core.saveCustomConfig();
+        triggerSliderTick();
+      },
+    });
+    const sliderBounce = (label = '落盘弹性', min = 0.05, max = 0.55): LabSliderDef => ({
+      id: `sl_bounce_${activeMode}`,
+      label,
+      valueText: `${cfg.bounciness.toFixed(2)}`,
+      min,
+      max,
+      value: cfg.bounciness,
+      accentColor: '#EC4899',
+      onChange: (v) => {
+        cfg.bounciness = Math.round(v * 20) / 20;
+        this.core.saveCustomConfig();
+        triggerSliderTick();
+      },
+    });
+    const sliderWind = (label = '阵风风力', min = 0, max = 120): LabSliderDef => ({
+      id: `sl_wind_${activeMode}`,
+      label,
+      valueText: `${Math.round(cfg.windMax ?? 0)} 级风`,
+      min,
+      max,
+      value: cfg.windMax ?? 0,
+      accentColor: '#38BDF8',
+      onChange: (v) => {
+        cfg.windMax = Math.round(v / 5) * 5;
+        this.core.saveCustomConfig();
+        triggerSliderTick();
+      },
+    });
+    const sliderPlatter = (label = '餐盘滑移幅度', min = 6, max = 36): LabSliderDef => ({
+      id: `sl_platter_${activeMode}`,
+      label,
+      valueText: `±${Math.round(cfg.platterMoveAmp ?? 0)} 像素`,
+      min,
+      max,
+      value: cfg.platterMoveAmp ?? 0,
+      accentColor: '#FBBF24',
+      onChange: (v) => {
+        cfg.platterMoveAmp = Math.round(v / 2) * 2;
+        this.core.saveCustomConfig();
+        triggerSliderTick();
+      },
+    });
+
+    const modeSliders: LabSliderDef[] =
+      activeMode === 1
+        ? [
+            sliderGravity('低重浮力', 0.55, 1.15),
+            sliderWind('高空微风', 0, 75),
+            sliderBounce('落盘弹跳', 0.15, 0.55),
+            sliderWobbleRange('悬停摆幅'),
+          ]
+        : activeMode === 2
+          ? [
+              sliderWind('阵风风力', 25, 120),
+              sliderWobbleSpeed('阵风下摆速', 1.2, 3.8),
+              sliderFriction('抗风抓地力', 0.45, 1.5),
+              sliderGravity('重力倍率', 0.8, 2.0),
+            ]
+          : activeMode === 3
+            ? [
+                sliderPlatter('餐盘滑移幅度', 8, 36),
+                sliderFriction('冰面摩擦力', 0.45, 1.2),
+                sliderWobbleSpeed('高速摆速', 1.6, 3.8),
+                sliderGravity('极速重力', 1.0, 2.4),
+              ]
+            : [
+                sliderGravity('重力倍率', 0.55, 2.4),
+                sliderWobbleSpeed('钟摆摆速', 1.2, 3.8),
+                sliderWobbleRange('摆动幅度'),
+                sliderFriction('饼底摩擦力', 0.45, 1.5),
+              ];
+
+    modeSliders.forEach((s, i) => {
+      this.ui.drawSlider(ctx, {
+        id: s.id,
+        x: sliderX,
+        y: panelY + 68 + i * 64,
+        w: sliderW,
+        label: s.label,
+        valueText: s.valueText,
+        min: s.min,
+        max: s.max,
+        value: s.value,
+        accentColor: s.accentColor,
+        onChange: s.onChange,
+      });
+    });
+
+    const code = this.core.encodeChallengeCode(cfg);
+    const isVerified = this.core.labVerifiedCode === code;
+    const codeBoxY = 462;
+
+    roundRectPath(ctx, panelX, codeBoxY, panelW, 68, 16);
+    ctx.fillStyle = '#3B1A08';
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = isVerified ? '#34D399' : '#F59E0B';
+    ctx.stroke();
+
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.font = '700 11px system-ui, "PingFang SC", sans-serif';
+    ctx.fillStyle = isVerified ? '#6EE7B7' : '#FDE68A';
+    ctx.fillText(
+      isVerified ? '挑战码 (已试玩验证可通关 ✓)' : '专属挑战码 (试玩达5层即可认证)',
+      panelX + 14,
+      codeBoxY + 20,
+    );
+
+    drawFittedText(
+      ctx,
+      code,
+      panelX + 14,
+      codeBoxY + 46,
+      panelW - 134,
+      '900 19px monospace',
+      '#FFFFFF',
+      'left',
+    );
+
+    this.ui.drawButton(ctx, {
+      id: 'lab_copy_code',
+      rect: { x: panelX + panelW - 114, y: codeBoxY + 12, w: 100, h: 44 },
+      label: '分享挑战码',
+      bgTop: '#34D399',
+      bgBottom: '#059669',
+      lipColor: '#064E3B',
+      fontSize: 13,
+      radius: 12,
+      onClick: () => {
+        this.platform.playSound('click');
+        void this.platform.shareChallenge(code, this.core.stack.length || undefined).then((ok) => {
+          this.core.showToast(ok ? `已发起分享：${code}` : `挑战码：${code}（截图发给好友）`);
+        });
+      },
+    });
+
+    const btnW = (w - 48) / 2;
+    this.ui.drawButton(ctx, {
+      id: 'lab_enter_code',
+      rect: { x: 18, y: 544, w: btnW, h: 52 },
+      label: '输入挑战码',
+      subLabel: '挑战好友关卡',
+      bgTop: '#60A5FA',
+      bgBottom: '#2563EB',
+      lipColor: '#1E3A8A',
+      fontSize: 14,
+      radius: 14,
+      onClick: () => {
+        this.platform.playSound('click');
+        this.core.openCodeInput();
+      },
+    });
+
+    this.ui.drawButton(ctx, {
+      id: 'lab_play',
+      rect: { x: 30 + btnW, y: 544, w: btnW, h: 52 },
+      label: '开始试玩',
+      subLabel: '验证并冲榜',
+      bgTop: '#FB923C',
+      bgBottom: '#EA580C',
+      lipColor: '#9A3412',
+      fontSize: 15,
+      radius: 14,
+      onClick: () => {
+        this.platform.playSound('click');
+        this.core.startChallengeGame(cfg, `工坊 · ${activePreset.name}`, code, true);
+      },
+    });
+
+    this.ui.drawButton(ctx, {
+      id: 'lab_reset_default',
+      rect: { x: cx - 80, y: 608, w: 160, h: 44 },
+      label: '恢复本模式默认',
+      bgTop: '#64748B',
+      bgBottom: '#334155',
+      lipColor: '#0F172A',
+      fontSize: 12,
+      radius: 12,
+      onClick: () => {
+        this.platform.playSound('click');
+        this.core.resetLabCurrentMode();
+        this.core.showToast(`已恢复「${activePreset.name}」默认参数`);
+      },
+    });
+
+    ctx.restore();
+  }
+
+  private drawCodeInputModal(ctx: CanvasRenderingContext2D): void {
+    const w = LOGICAL_WIDTH;
+    const h = LOGICAL_HEIGHT;
+    const cx = w / 2;
+
+    ctx.save();
+    this.fillViewport(ctx, 'rgba(10, 5, 2, 0.84)');
+
+    const mx = 16;
+    const my = 56;
+    const mw = w - 32;
+    const mh = 556;
+
+    roundRectPath(ctx, mx, my, mw, mh, 20);
+    ctx.fillStyle = '#2A1409';
+    ctx.fill();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#F59E0B';
+    ctx.stroke();
+
+    drawOutlinedText(
+      ctx,
+      '输入好友挑战码',
+      cx,
+      my + 30,
+      '900 18px system-ui, "PingFang SC", sans-serif',
+      '#FDE047',
+      '#1A0A03',
+      3.5,
+    );
+
+    roundRectPath(ctx, mx + 24, my + 52, mw - 48, 48, 12);
+    ctx.fillStyle = '#120804';
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = this.core.codeInputError ? '#EF4444' : '#FBBF24';
+    ctx.stroke();
+
+    ctx.font = '900 20px monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#FFFFFF';
+    const displayLen = this.core.codeInputBuffer.length > 9 ? 12 : 9;
+    const padded = this.core.codeInputBuffer.padEnd(displayLen, '_');
+    ctx.fillText(padded, cx, my + 76);
+
+    if (this.core.codeInputError) {
+      ctx.font = '700 12px system-ui, "PingFang SC", sans-serif';
+      ctx.fillStyle = '#FCA5A5';
+      ctx.fillText(this.core.codeInputError, cx, my + 114);
+    } else {
+      ctx.font = '700 11px system-ui, "PingFang SC", sans-serif';
+      ctx.fillStyle = '#FDE68A';
+      ctx.fillText('点击下方字符按键输入 6 位或 9 位挑战码', cx, my + 114);
+    }
+
+    const cols = 6;
+    const keyW = 48;
+    const keyH = 44;
+    const gap = 6;
+    const gridW = cols * keyW + (cols - 1) * gap;
+    const startX = cx - gridW / 2;
+    const startY = my + 132;
+
+    KEYPAD_CHARS.forEach((ch, idx) => {
+      const col = idx % cols;
+      const row = Math.floor(idx / cols);
+      const kx = startX + col * (keyW + gap);
+      const ky = startY + row * (keyH + gap);
+
+      this.ui.drawButton(ctx, {
+        id: `kp_${ch}`,
+        rect: { x: kx, y: ky, w: keyW, h: keyH },
+        label: ch,
+        bgTop: idx < 10 ? '#F59E0B' : '#78350F',
+        bgBottom: idx < 10 ? '#B45309' : '#451A03',
+        lipColor: '#1C0B03',
+        fontSize: 15,
+        radius: 9,
+        onClick: () => {
+          this.platform.playSound('click');
+          this.core.appendCodeChar(ch);
+        },
+      });
+    });
+
+    const fnY = startY + 6 * (keyH + gap) + 6;
+    const halfFnW = (gridW - gap) / 2;
+
+    this.ui.drawButton(ctx, {
+      id: 'kp_clear',
+      rect: { x: startX, y: fnY, w: halfFnW, h: 44 },
+      label: '清空',
+      bgTop: '#94A3B8',
+      bgBottom: '#475569',
+      lipColor: '#1E293B',
+      fontSize: 14,
+      radius: 10,
+      onClick: () => {
+        this.platform.playSound('click');
+        this.core.clearCodeBuffer();
+      },
+    });
+
+    this.ui.drawButton(ctx, {
+      id: 'kp_del',
+      rect: { x: startX + halfFnW + gap, y: fnY, w: halfFnW, h: 44 },
+      label: '退格 ←',
+      bgTop: '#F87171',
+      bgBottom: '#DC2626',
+      lipColor: '#7F1D1D',
+      fontSize: 14,
+      radius: 10,
+      onClick: () => {
+        this.platform.playSound('click');
+        this.core.backspaceCodeChar();
+      },
+    });
+
+    const bottomY = fnY + 54;
+    this.ui.drawButton(ctx, {
+      id: 'kp_cancel',
+      rect: { x: startX, y: bottomY, w: halfFnW, h: 48 },
+      label: '取消',
+      bgTop: '#64748B',
+      bgBottom: '#334155',
+      lipColor: '#0F172A',
+      fontSize: 15,
+      radius: 12,
+      onClick: () => {
+        this.platform.playSound('click');
+        this.core.state = this.core.previousState === 'LAB' ? 'LAB' : 'TITLE';
+      },
+    });
+
+    this.ui.drawButton(ctx, {
+      id: 'kp_submit',
+      rect: { x: startX + halfFnW + gap, y: bottomY, w: halfFnW, h: 48 },
+      label: '开始挑战',
+      bgTop: '#34D399',
+      bgBottom: '#059669',
+      lipColor: '#064E3B',
+      fontSize: 15,
+      radius: 12,
+      onClick: () => {
+        this.core.submitCodeInput();
+      },
+    });
+
+    ctx.restore();
+  }
+
+  private drawLeaderboardScreen(ctx: CanvasRenderingContext2D): void {
+    const w = LOGICAL_WIDTH;
+    const h = LOGICAL_HEIGHT;
+    const cx = w / 2;
+
+    ctx.save();
+    this.fillViewport(ctx, 'rgba(20, 10, 5, 0.9)');
+
+    this.ui.drawButton(ctx, {
+      id: 'rank_back',
+      rect: { x: 14, y: 26, w: 66, h: 44 },
+      label: '返回',
+      bgTop: '#94A3B8',
+      bgBottom: '#475569',
+      lipColor: '#1E293B',
+      fontSize: 14,
+      radius: 12,
+      onClick: () => {
+        this.platform.playSound('click');
+        this.core.returnToTitle();
+      },
+    });
+
+    drawOutlinedText(
+      ctx,
+      '披萨大师风云榜',
+      cx + 16,
+      48,
+      '900 20px system-ui, "PingFang SC", sans-serif',
+      '#FDE047',
+      '#3B1A08',
+      4,
+    );
+
+    const tabs: Array<{ id: 'ALL' | 'STAGE' | 'CLASSIC' | 'CHALLENGE'; label: string }> = [
+      { id: 'ALL', label: '全部' },
+      { id: 'STAGE', label: '闯关' },
+      { id: 'CLASSIC', label: '经典' },
+      { id: 'CHALLENGE', label: '趣味' },
+    ];
+    const tabW = 79;
+    const tabGap = 7;
+    const tabStartX = (w - (tabW * 4 + tabGap * 3)) / 2;
+
+    tabs.forEach((t, idx) => {
+      const active = this.core.leaderboardTab === t.id;
+      this.ui.drawButton(ctx, {
+        id: `rank_tab_${t.id}`,
+        rect: { x: tabStartX + idx * (tabW + tabGap), y: 84, w: tabW, h: 44 },
+        label: t.label,
+        bgTop: active ? '#FB923C' : '#451A03',
+        bgBottom: active ? '#EA580C' : '#2A1409',
+        lipColor: '#1A0A03',
+        textColor: active ? '#FFFFFF' : '#FDE68A',
+        fontSize: 12,
+        radius: 11,
+        onClick: () => {
+          this.platform.playSound('click');
+          this.core.leaderboardTab = t.id;
+        },
+      });
+    });
+
+    const listX = 16;
+    const listY = 142;
+    const listW = w - 32;
+    const listH = 446;
+
+    roundRectPath(ctx, listX, listY, listW, listH, 18);
+    ctx.fillStyle = '#2A1409';
+    ctx.fill();
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = '#92400E';
+    ctx.stroke();
+
+    const entries = this.core.getFilteredLeaderboard().slice(0, 8);
+
+    if (entries.length === 0) {
+      const pSprite = this.resources.getPizzaSprite(2);
+      ctx.drawImage(pSprite.canvas, cx - 50, listY + 120, 100, 44);
+      drawOutlinedText(
+        ctx,
+        '暂无成绩记录',
+        cx,
+        listY + 195,
+        '800 16px system-ui, "PingFang SC", sans-serif',
+        '#FDE68A',
+        '#1A0A03',
+        3,
+      );
+      ctx.font = '600 12px system-ui, "PingFang SC", sans-serif';
+      ctx.fillStyle = '#D6D3D1';
+      ctx.textAlign = 'center';
+      ctx.fillText('完成一局披萨堆叠后成绩将自动上榜！', cx, listY + 225);
+    } else {
+      ctx.font = '800 11px system-ui, "PingFang SC", sans-serif';
+      ctx.fillStyle = '#F59E0B';
+      ctx.textAlign = 'left';
+      ctx.fillText('排名 / 模式', listX + 16, listY + 22);
+      ctx.textAlign = 'right';
+      ctx.fillText('高度 · 精准 · 总分', listX + listW - 16, listY + 22);
+
+      entries.forEach((item, idx) => {
+        const rowY = listY + 38 + idx * 49;
+        roundRectPath(ctx, listX + 10, rowY, listW - 20, 42, 10);
+        ctx.fillStyle = idx === 0 ? 'rgba(245, 158, 11, 0.18)' : 'rgba(255, 255, 255, 0.04)';
+        ctx.fill();
+
+        const rankColors = ['#FDE047', '#E2E8F0', '#FDBA74'];
+        ctx.font = '900 15px system-ui, sans-serif';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = rankColors[idx] ?? '#94A3B8';
+        ctx.fillText(`#${idx + 1}`, listX + 20, rowY + 21);
+
+        const maxModeW = listW - 196;
+        drawFittedText(
+          ctx,
+          item.modeName,
+          listX + 52,
+          rowY + 14,
+          maxModeW,
+          '800 13px system-ui, "PingFang SC", sans-serif',
+          '#FFFBEB',
+          'left',
+        );
+
+        const codeLabel =
+          item.challengeCode === 'CLASSIC'
+            ? '经典模式'
+            : item.challengeCode.startsWith('STAGE-')
+              ? `第 ${item.challengeCode.slice(6)} 关`
+              : item.challengeCode;
+        drawFittedText(
+          ctx,
+          codeLabel,
+          listX + 52,
+          rowY + 30,
+          maxModeW,
+          '700 10px system-ui, "PingFang SC", sans-serif',
+          '#FBBF24',
+          'left',
+        );
+
+        ctx.textAlign = 'right';
+        ctx.font = '700 11px system-ui, sans-serif';
+        ctx.fillStyle = '#CBD5E1';
+        ctx.fillText(`${item.height}层 · ${item.accuracyPct}%`, listX + listW - 86, rowY + 21);
+
+        ctx.font = '900 16px system-ui, sans-serif';
+        ctx.fillStyle = '#FDE047';
+        ctx.fillText(String(item.score), listX + listW - 20, rowY + 21);
+      });
+    }
+
+    this.ui.drawButton(ctx, {
+      id: 'rank_play_now',
+      rect: { x: 46, y: 602, w: w - 92, h: 50 },
+      label: '立即开局冲击榜首',
+      bgTop: '#FB923C',
+      bgBottom: '#EA580C',
+      lipColor: '#9A3412',
+      fontSize: 16,
+      radius: 15,
+      onClick: () => {
+        this.platform.playSound('click');
+        this.core.startClassicGame();
+      },
+    });
+
+    ctx.restore();
+  }
+
+  private drawGameOverModal(ctx: CanvasRenderingContext2D): void {
+    const w = LOGICAL_WIDTH;
+    const h = LOGICAL_HEIGHT;
+    const cx = w / 2;
+
+    this.ui.registerButton({
+      id: 'go_blocker',
+      rect: { x: 0, y: 0, w, h },
+      label: '',
+      bgTop: '',
+      bgBottom: '',
+      lipColor: '',
+      onClick: () => {},
+    });
+
+    const canRevive = !this.core.revivedThisRun && this.core.stack.length >= 1;
+    const canDouble = this.core.score > 0 && !this.core.doubleClaimedThisRun;
+    const extraHeight = (canRevive ? 54 : 0) + (canDouble ? 52 : 0);
+
+    ctx.save();
+    this.fillViewport(ctx, 'rgba(15, 8, 4, 0.74)');
+
+    const mw = 318;
+    const mh = 348 + extraHeight;
+    const mx = cx - mw / 2;
+    const my = Math.max(66, Math.round((h - mh) / 2));
+
+    roundRectPath(ctx, mx, my, mw, mh, 24);
+    ctx.fillStyle = 'rgba(34, 14, 6, 0.9)';
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = 'rgba(253, 224, 71, 0.78)';
+    ctx.stroke();
+
+    roundRectPath(ctx, cx - 92, my - 15, 184, 30, 15);
+    ctx.fillStyle = '#D97706';
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = '#FEF3C7';
+    ctx.stroke();
+
+    ctx.font = '900 12px system-ui, "PingFang SC", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#FFFBEB';
+    ctx.fillText(this.core.activeStage ? `第 ${this.core.activeStage.id} 关 · 披萨塔倒塌` : '本局结算', cx, my);
+
+    ctx.font = '800 11px system-ui, "PingFang SC", sans-serif';
+    ctx.fillStyle = '#FDE68A';
+    ctx.fillText('最终得分', cx, my + 34);
+
+    drawOutlinedText(
+      ctx,
+      String(this.core.score),
+      cx,
+      my + 70,
+      '900 44px system-ui, sans-serif',
+      '#FFFFFF',
+      '#1A0A03',
+      5,
+    );
+
+    const isNewBest = this.core.score > 0 && this.core.score >= this.core.bestScore;
+    drawFittedText(
+      ctx,
+      this.core.doubleClaimedThisRun
+        ? '★ 已领取双倍结算奖励! ★'
+        : isNewBest
+          ? '★ 刷新个人最高分! ★'
+          : `${this.core.activeModeName}`,
+      cx,
+      my + 106,
+      mw - 28,
+      '800 12px system-ui, "PingFang SC", sans-serif',
+      this.core.doubleClaimedThisRun
+        ? '#34D399'
+        : isNewBest
+          ? '#FDE047'
+          : '#FDBA74',
+      'center',
+    );
+
+    const stats = [
+      { label: '堆叠层数', val: `${this.core.stack.length}` },
+      { label: '完美次数', val: `${this.core.perfectCount}` },
+      { label: '最高连击', val: `${this.core.maxCombo}` },
+    ];
+    const statW = 86;
+    const statGap = 9;
+    const statStartX = cx - (statW * 3 + statGap * 2) / 2;
+    stats.forEach((st, idx) => {
+      const sx = statStartX + idx * (statW + statGap);
+      const sy = my + 126;
+      roundRectPath(ctx, sx, sy, statW, 60, 12);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
+      ctx.fill();
+      ctx.lineWidth = 1.2;
+      ctx.strokeStyle = 'rgba(253, 224, 71, 0.25)';
+      ctx.stroke();
+
+      ctx.font = '800 10px system-ui, "PingFang SC", sans-serif';
+      ctx.fillStyle = '#FDBA74';
+      ctx.fillText(st.label, sx + statW / 2, sy + 17);
+
+      ctx.font = '900 20px system-ui, sans-serif';
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillText(st.val, sx + statW / 2, sy + 41);
+    });
+
+    let btnY = my + 202;
+
+    if (canRevive) {
+      this.ui.drawButton(ctx, {
+        id: 'go_revive_ad',
+        rect: { x: mx + 24, y: btnY, w: mw - 48, h: 46 },
+        label: '▶ 看广告满血复活',
+        bgTop: '#22D3EE',
+        bgBottom: '#0891B2',
+        lipColor: '#164E63',
+        outlineColor: '#CFFAFE',
+        fontSize: 15,
+        radius: 23,
+        onClick: () => {
+          this.platform.playSound('click');
+          void this.core.reviveWithAd();
+        },
+      });
+      btnY += 54;
+    }
+
+    if (canDouble) {
+      this.ui.drawButton(ctx, {
+        id: 'go_double_ad',
+        rect: { x: mx + 24, y: btnY, w: mw - 48, h: 44 },
+        label: '★ 看广告得分翻倍 (×2)',
+        bgTop: '#FBBF24',
+        bgBottom: '#D97706',
+        lipColor: '#78350F',
+        outlineColor: '#FFFBEB',
+        fontSize: 14,
+        radius: 22,
+        onClick: () => {
+          this.platform.playSound('click');
+          void this.core.doubleScoreWithAd();
+        },
+      });
+      btnY += 52;
+    }
+
+    this.ui.drawButton(ctx, {
+      id: 'go_retry',
+      rect: { x: mx + 24, y: btnY, w: mw - 48, h: 48 },
+      label: '再来一局',
+      bgTop: '#FB923C',
+      bgBottom: '#EA580C',
+      lipColor: '#9A3412',
+      outlineColor: '#FEF3C7',
+      fontSize: 16,
+      radius: 24,
+      onClick: () => {
+        this.platform.playSound('click');
+        void this.core.retryWithTransitionAd();
+      },
+    });
+    btnY += 60;
+
+    const halfBtnW = (mw - 58) / 2;
+    this.ui.drawButton(ctx, {
+      id: 'go_rank',
+      rect: { x: mx + 24, y: btnY, w: halfBtnW, h: 44 },
+      label: this.core.activeStage ? '返回选关' : '风云榜单',
+      bgTop: '#FBBF24',
+      bgBottom: '#D97706',
+      lipColor: '#78350F',
+      fontSize: 14,
+      radius: 12,
+      onClick: () => {
+        this.platform.playSound('click');
+        if (this.core.activeStage) {
+          this.core.openStageSelect();
+        } else {
+          this.core.openLeaderboard();
+        }
+      },
+    });
+
+    this.ui.drawButton(ctx, {
+      id: 'go_home',
+      rect: { x: mx + 34 + halfBtnW, y: btnY, w: halfBtnW, h: 44 },
+      label: '返回主页',
+      bgTop: '#94A3B8',
+      bgBottom: '#475569',
+      lipColor: '#1E293B',
+      fontSize: 14,
+      radius: 12,
+      onClick: () => {
+        this.platform.playSound('click');
+        this.core.returnToTitle();
+      },
+    });
+
+    ctx.restore();
+  }
+
+  private drawSupplyModal(ctx: CanvasRenderingContext2D): void {
+    const w = LOGICAL_WIDTH;
+    const h = LOGICAL_HEIGHT;
+    const cx = w / 2;
+
+    this.ui.registerButton({
+      id: 'supply_blocker',
+      rect: { x: 0, y: 0, w, h },
+      label: '',
+      bgTop: '',
+      bgBottom: '',
+      lipColor: '',
+      onClick: () => {},
+    });
+
+    ctx.save();
+    this.fillViewport(ctx, 'rgba(10, 5, 2, 0.85)');
+
+    const mw = 330;
+    const mh = 516;
+    const mx = cx - mw / 2;
+    const my = 76;
+
+    roundRectPath(ctx, mx, my, mw, mh, 24);
+    ctx.fillStyle = 'rgba(30, 15, 6, 0.96)';
+    ctx.fill();
+    ctx.lineWidth = 2.2;
+    ctx.strokeStyle = '#34D399';
+    ctx.stroke();
+
+    roundRectPath(ctx, cx - 84, my - 18, 168, 36, 18);
+    ctx.fillStyle = '#059669';
+    ctx.fill();
+    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = '#A7F3D0';
+    ctx.stroke();
+
+    ctx.font = '900 15px system-ui, "PingFang SC", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillText('主厨道具补给站', cx, my);
+
+    drawFittedText(
+      ctx,
+      `初始库存为 0 · 每样上限 ${MAX_BOOSTER_STOCK} 个 · 无尽开局自动带入 1 个`,
+      cx,
+      my + 32,
+      mw - 24,
+      '700 10.5px system-ui, "PingFang SC", sans-serif',
+      '#FDE68A',
+      'center',
+    );
+
+    const items: Array<{
+      type: BoosterType;
+      icon: string;
+      name: string;
+      desc: string;
+      color: string;
+    }> = [
+      { type: 'shield', icon: '护盾', name: '稳塔护盾', desc: '扶正倾斜高塔并开启 6 秒防倒护盾', color: '#22D3EE' },
+      { type: 'honey', icon: '双倍', name: '双倍蜂蜜', desc: '接下来 5 次落盘得分直接翻倍 ×2', color: '#FDE047' },
+      { type: 'glaze', icon: '糖霜', name: '金色糖霜环', desc: '接下来连续 3 块出现金色糖霜奖励环', color: '#FB923C' },
+      { type: 'magnet', icon: '磁吸', name: '精准磁吸', desc: '下 3 次落盘居中吸附并拓宽接盘判定', color: '#C084FC' },
+    ];
+
+    items.forEach((item, idx) => {
+      const cardX = mx + 14;
+      const cardY = my + 52 + idx * 92;
+      const cardW = mw - 28;
+      const cardH = 84;
+      const count = this.core.boosters[item.type];
+      const isFull = count >= MAX_BOOSTER_STOCK;
+      const maxDescW = cardW - 66 - 92;
+
+      roundRectPath(ctx, cardX, cardY, cardW, cardH, 14);
+      ctx.fillStyle = 'rgba(61, 35, 16, 0.8)';
+      ctx.fill();
+      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = 'rgba(245, 158, 11, 0.55)';
+      ctx.stroke();
+
+      roundRectPath(ctx, cardX + 10, cardY + 19, 46, 46, 12);
+      ctx.fillStyle = 'rgba(24, 12, 4, 0.85)';
+      ctx.fill();
+      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = item.color;
+      ctx.stroke();
+
+      ctx.font = '900 12px system-ui, "PingFang SC", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = item.color;
+      ctx.fillText(item.icon, cardX + 33, cardY + 42);
+
+      drawFittedText(
+        ctx,
+        `${item.name} (${count}/${MAX_BOOSTER_STOCK})`,
+        cardX + 66,
+        cardY + 23,
+        maxDescW + 4,
+        '900 13.5px system-ui, "PingFang SC", sans-serif',
+        '#FFFFFF',
+        'left',
+      );
+
+      drawWrappedText(
+        ctx,
+        item.desc,
+        cardX + 66,
+        cardY + 48,
+        maxDescW,
+        15,
+        '600 10.5px system-ui, "PingFang SC", sans-serif',
+        '#E7E5E4',
+        'left',
+        2,
+      );
+
+      this.ui.drawButton(ctx, {
+        id: `supply_get_${item.type}`,
+        rect: { x: cardX + cardW - 84, y: cardY + 21, w: 74, h: 42 },
+        label: isFull ? `已满${MAX_BOOSTER_STOCK}/${MAX_BOOSTER_STOCK}` : '看广告+1',
+        bgTop: isFull ? '#64748B' : '#34D399',
+        bgBottom: isFull ? '#334155' : '#059669',
+        lipColor: isFull ? '#1E293B' : '#064E3B',
+        fontSize: 11,
+        radius: 10,
+        disabled: isFull,
+        onClick: () => {
+          this.platform.playSound('click');
+          void this.core.watchAdForBooster(item.type);
+        },
+      });
+    });
+
+    this.ui.drawButton(ctx, {
+      id: 'supply_close',
+      rect: { x: mx + 24, y: my + 436, w: mw - 48, h: 50 },
+      label: '返回主界面',
+      bgTop: '#FB923C',
+      bgBottom: '#EA580C',
+      lipColor: '#9A3412',
+      outlineColor: '#FEF3C7',
+      fontSize: 16,
+      radius: 25,
+      onClick: () => {
+        this.platform.playSound('click');
+        this.core.closeSupply();
+      },
+    });
+
+    ctx.restore();
+  }
+
+  private drawAdOverlay(ctx: CanvasRenderingContext2D): void {
+    const ad = this.core.adModal;
+    if (!ad || !ad.active) return;
+
+    const w = LOGICAL_WIDTH;
+    const h = LOGICAL_HEIGHT;
+    const cx = w / 2;
+
+    this.ui.registerButton({
+      id: 'ad_blocker',
+      rect: { x: 0, y: 0, w, h },
+      label: '',
+      bgTop: '',
+      bgBottom: '',
+      lipColor: '',
+      onClick: () => {},
+    });
+
+    ctx.save();
+    this.fillViewport(ctx, 'rgba(8, 4, 2, 0.92)');
+
+    const mw = 308;
+    const mh = 266;
+    const mx = cx - mw / 2;
+    const my = Math.round((h - mh) / 2);
+
+    roundRectPath(ctx, mx, my, mw, mh, 22);
+    ctx.fillStyle = '#1E1109';
+    ctx.fill();
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = '#FBBF24';
+    ctx.stroke();
+
+    roundRectPath(ctx, cx - 76, my - 14, 152, 28, 14);
+    ctx.fillStyle = '#D97706';
+    ctx.fill();
+    ctx.font = '900 12px system-ui, "PingFang SC", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#FFFBEB';
+    ctx.fillText('激励视频广告播放中', cx, my);
+
+    roundRectPath(ctx, mx + 22, my + 32, mw - 44, 90, 14);
+    ctx.fillStyle = '#120904';
+    ctx.fill();
+    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = 'rgba(253, 224, 71, 0.35)';
+    ctx.stroke();
+
+    ctx.font = '800 13px system-ui, "PingFang SC", sans-serif';
+    ctx.fillStyle = '#FDE047';
+    ctx.fillText('主厨特选赞助频道', cx, my + 60);
+
+    drawFittedText(
+      ctx,
+      ad.title,
+      cx,
+      my + 88,
+      mw - 56,
+      '700 12px system-ui, "PingFang SC", sans-serif',
+      '#FFFBEB',
+      'center',
+    );
+
+    const progress = Math.max(0, Math.min(1, 1 - ad.timer / ad.duration));
+    const barW = mw - 52;
+    roundRectPath(ctx, mx + 26, my + 142, barW, 10, 5);
+    ctx.fillStyle = '#3B1A08';
+    ctx.fill();
+    if (progress > 0) {
+      roundRectPath(ctx, mx + 26, my + 142, Math.max(10, barW * progress), 10, 5);
+      ctx.fillStyle = '#34D399';
+      ctx.fill();
+    }
+
+    ctx.font = '800 12px system-ui, "PingFang SC", sans-serif';
+    ctx.fillStyle = '#6EE7B7';
+    ctx.fillText(`还有 ${Math.max(0.1, ad.timer).toFixed(1)} 秒即可领取奖励`, cx, my + 174);
+
+    this.ui.drawButton(ctx, {
+      id: 'ad_cancel',
+      rect: { x: cx - 70, y: my + 202, w: 140, h: 42 },
+      label: '放弃奖励并关闭',
+      bgTop: '#64748B',
+      bgBottom: '#334155',
+      lipColor: '#1E293B',
+      fontSize: 12,
+      radius: 12,
+      onClick: () => {
+        this.core.cancelAdModal();
+      },
+    });
+
+    ctx.restore();
+  }
+
+  private drawMuteButton(ctx: CanvasRenderingContext2D, x: number, y: number): void {
+    const muted = this.platform.isMuted();
+    this.ui.drawButton(ctx, {
+      id: 'btn_mute',
+      rect: { x, y, w: 44, h: 44 },
+      label: '',
+      icon: muted ? 'sound_off' : 'sound_on',
+      bgTop: muted ? '#64748B' : '#FBBF24',
+      bgBottom: muted ? '#334155' : '#D97706',
+      lipColor: muted ? '#1E293B' : '#78350F',
+      outlineColor: '#FFFBEB',
+      radius: 12,
+      onClick: () => {
+        this.platform.setMuted(!muted);
+        if (muted) this.platform.playSound('click');
+      },
+    });
+  }
+
+  private drawToast(ctx: CanvasRenderingContext2D): void {
+    if (this.core.toastTimer <= 0 || !this.core.toastMessage) return;
+
+    const alpha = Math.min(1, this.core.toastTimer * 2.5);
+    const w = LOGICAL_WIDTH;
+    const cx = w / 2;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    roundRectPath(ctx, 32, 62, w - 64, 38, 19);
+    ctx.fillStyle = '#0F172A';
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#FDE047';
+    ctx.stroke();
+
+    drawFittedText(
+      ctx,
+      this.core.toastMessage,
+      cx,
+      81,
+      w - 84,
+      '800 12.5px system-ui, "PingFang SC", sans-serif',
+      '#FEF08A',
+      'center',
+    );
+    ctx.restore();
+  }
+}

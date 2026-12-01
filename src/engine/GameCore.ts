@@ -1,0 +1,2818 @@
+/**
+ * GameCore.ts
+ * 纯逻辑核心引擎：
+ * 状态机（TITLE / STAGE_SELECT / PLAYING / PAUSED / ROUND_SUMMARY / LAB / LEADERBOARD / CATALOG / CODE_INPUT / GAME_OVER）、
+ * 8 大主厨订单闯关关卡、逐块局部倾角摇晃与边缘碰撞反弹物理、动态风力与移动餐盘、9 款特殊风味机制、输入缓冲与本地持久存档。
+ * 严格遵循跨平台规范：零 DOM 依赖、零 window/document/localStorage 直接调用。
+ */
+
+import { IPlatformAdapter, LOGICAL_HEIGHT, LOGICAL_WIDTH } from '../platform/PlatformAdapter';
+import { ANCHOR_FLAVOR_INDEX, PIZZA_FLAVORS } from './ResourceManager';
+
+export type GameState =
+  | 'TITLE'
+  | 'STAGE_SELECT'
+  | 'SUPPLY'
+  | 'PLAYING'
+  | 'PAUSED'
+  | 'HOW_TO_PLAY'
+  | 'ROUND_SUMMARY'
+  | 'LAB'
+  | 'LEADERBOARD'
+  | 'CATALOG'
+  | 'CODE_INPUT'
+  | 'GAME_OVER';
+
+export type BoosterType = 'shield' | 'honey' | 'glaze' | 'magnet';
+
+export interface BoosterInventory {
+  shield: number;
+  honey: number;
+  glaze: number;
+  magnet: number;
+}
+
+export interface AdModalState {
+  active: boolean;
+  title: string;
+  timer: number;
+  duration: number;
+  onComplete: ((ok: boolean) => void) | null;
+}
+
+export interface PhysicsConfig {
+  gravity: number;         // 0.55 - 2.4 (default 1.2)
+  wobbleSpeed: number;     // 1.2 - 3.8 (default 2.0)
+  wobbleRange: number;     // 70 - 130 (default 100)
+  friction: number;        // 0.45 - 1.5 (default 1.0)
+  bounciness: number;      // 0.05 - 0.55 (default 0.2)
+  windMax?: number;        // 0 - 120 (default 0)
+  platterMoveAmp?: number; // 0 - 36 (default 0)
+  labMode?: number;        // 0..3 趣味工坊四大差异化模式
+}
+
+export const DEFAULT_PHYSICS: PhysicsConfig = {
+  gravity: 1.2,
+  wobbleSpeed: 2.0,
+  wobbleRange: 100,
+  friction: 1.0,
+  bounciness: 0.2,
+  windMax: 0,
+  platterMoveAmp: 0,
+  labMode: 0,
+};
+
+export interface StageDefinition {
+  id: number;
+  name: string;
+  subtitle: string;
+  targetHeight: number;
+  twoStarScore: number;
+  threeStarScore: number;
+  windMax: number;
+  windPeriod: number;
+  platterMoveAmp: number;
+  platterMoveSpeed: number;
+  specialRatio: number;
+  config: PhysicsConfig;
+}
+
+export interface StageProgressEntry {
+  unlocked: boolean;
+  stars: number;
+  bestScore: number;
+  bestHeight: number;
+}
+
+export interface PresetChallenge {
+  name: string;
+  tag: string;
+  code: string;
+  config: PhysicsConfig;
+}
+
+export interface StackedPizza {
+  id: number;
+  flavorIndex: number;
+  localOffset: number;
+  localY: number;
+  width: number;
+  mass: number;
+  isPerfect: boolean;
+  squash: number;
+  squashVel: number;
+  // 单块局部倾角摇晃（偏心落点会真实跷起）
+  localTilt: number;
+  localTiltVel: number;
+  targetTilt: number;
+  // 倒塌散落刚体状态
+  fallX: number;
+  fallY: number;
+  fallVx: number;
+  fallVy: number;
+  fallRot: number;
+  fallVRot: number;
+  bounced?: boolean;
+}
+
+export interface FallingPizza {
+  active: boolean;
+  flavorIndex: number;
+  x: number;
+  y: number;
+  vy: number;
+  vx: number;
+  rotation: number;
+  vRot: number;
+  missed: boolean;
+}
+
+export interface GlazeRing {
+  active: boolean;
+  x: number;
+  y: number;
+  radius: number;
+  minRadius: number;
+  maxRadius: number;
+  life: number;
+  maxLife: number;
+}
+
+export interface StarburstBadge {
+  x: number;
+  y: number;
+  pointsText: string;
+  titleText: string;
+  subText: string;
+  accentColor: string;
+  isPerfect: boolean;
+  life: number;
+  maxLife: number;
+}
+
+export interface Particle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  size: number;
+  color: string;
+  life: number;
+  maxLife: number;
+  gravity: number;
+  shape: 'circle' | 'star' | 'crumb' | 'cheese';
+  rot: number;
+  vRot: number;
+}
+
+export interface ShockwaveRing {
+  x: number;
+  y: number;
+  radius: number;
+  maxRadius: number;
+  color: string;
+  life: number;
+  maxLife: number;
+  lineWidth?: number;
+}
+
+export interface FloatingText {
+  x: number;
+  y: number;
+  vy: number;
+  text: string;
+  subText?: string;
+  color: string;
+  scale: number;
+  life: number;
+  maxLife: number;
+}
+
+export interface LeaderboardEntry {
+  id: string;
+  modeName: string;
+  challengeCode: string;
+  score: number;
+  height: number;
+  maxCombo: number;
+  accuracyPct: number;
+  timestamp: number;
+}
+
+export type LeaderboardTab = 'ALL' | 'STAGE' | 'CLASSIC' | 'CHALLENGE';
+
+const STORAGE_RECORDS_KEY = 'pizza_tower_records_v2';
+const STORAGE_CUSTOM_CFG_KEY = 'pizza_tower_custom_cfg_v1';
+const STORAGE_STAGES_KEY = 'pizza_tower_stages_v1';
+const STORAGE_CATALOG_KEY = 'pizza_tower_catalog_v2';
+const STORAGE_PREFS_KEY = 'pizza_tower_prefs_v1';
+const STORAGE_BOOSTERS_KEY = 'pizza_tower_boosters_v1';
+
+const BASE36 = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+export const WORLD_CENTER_X = LOGICAL_WIDTH / 2;
+export const PLATTER_WORLD_Y = 508;
+export const STACK_STEP_Y = 18;
+export const SWING_SCREEN_Y = 178;
+export const CRITICAL_TILT_RAD = 0.26;
+
+export interface StageChapterInfo {
+  index: number;
+  title: string;
+  rangeLabel: string;
+  startStageId: number;
+}
+
+export const STAGE_CHAPTERS: StageChapterInfo[] = [
+  { index: 0, title: '街角暖心小馆', rangeLabel: '1-10', startStageId: 1 },
+  { index: 1, title: '夜市烟火街区', rangeLabel: '11-20', startStageId: 11 },
+  { index: 2, title: '空中露台派对', rangeLabel: '21-30', startStageId: 21 },
+  { index: 3, title: '极速火山烤炉', rangeLabel: '31-40', startStageId: 31 },
+  { index: 4, title: '冰霜极地滑盘', rangeLabel: '41-50', startStageId: 41 },
+  { index: 5, title: '传奇米其林殿堂', rangeLabel: '51-60', startStageId: 51 },
+];
+
+const CHAPTER_STAGE_NAMES: string[][] = [
+  [
+    '新手试营业', '街角微风夜', '旋转传送台', '早茶香蒜席', '暖灯双人餐',
+    '街坊小聚会', '红酒奶酪拼', '柴火慢烤摊', '街口周末夜', '小馆周年庆',
+  ],
+  [
+    '夜市初开张', '炭火辣香摊', '夜风霓虹桌', '摇摆小推车', '蒜香芝士节',
+    '巷尾大排档', '霓虹快闪店', '午夜加餐单', '喧嚣双拼夜', '夜市美食王',
+  ],
+  [
+    '屋顶晚风宴', '云边玻璃台', '晴空微风台', '夕阳海景席', '晚霞高空桌',
+    '摩天轮包厢', '星空热气球', '高空悬索席', '云海晚宴会', '天空之城宴',
+  ],
+  [
+    '炽热石窑炉', '双倍重力炉', '熔岩芝士瀑', '烈焰急单潮', '火山脆皮秀',
+    '岩浆快节奏', '高温摇摆台', '红莲炙烤宴', '熔炉极速单', '地心主厨战',
+  ],
+  [
+    '黄油滑板夜', '冰面初体验', '北风滑溜盘', '霜降奶酪席', '寒风稳塔赛',
+    '雪夜滑冰台', '极光漂移桌', '冰川急冻单', '暴雪高塔局', '极地冰皇宴',
+  ],
+  [
+    '星厨入门试', '大师盲盒单', '云端狂风送', '黄金切边战', '三重风暴宴',
+    '极限微操局', '暴风雪铁盘', '全能主厨考', '星辰加冕礼', '传奇米其林',
+  ],
+];
+
+function buildCampaignStages(): StageDefinition[] {
+  const stages: StageDefinition[] = [];
+  for (let i = 0; i < 60; i++) {
+    const id = i + 1;
+    const chapter = Math.floor(i / 10);
+    const localIdx = i % 10;
+    const progress = i / 59; // 0 .. 1
+
+    const targetHeight = Math.min(28, 6 + Math.floor(i * 0.37));
+    const twoStarScore = Math.round(targetHeight * (68 + chapter * 7));
+    const threeStarScore = Math.round(targetHeight * (102 + chapter * 10));
+
+    // 各章节特色机制分布
+    let windMax = 0;
+    let windPeriod = Math.max(3.1, 6.0 - progress * 2.5);
+    let platterMoveAmp = 0;
+    let platterMoveSpeed = 0;
+    let gravity = 1.08 + progress * 0.56;
+    let wobbleSpeed = 1.75 + progress * 1.25;
+    let wobbleRange = Math.round(88 + progress * 28);
+    let friction = 1.12 - progress * 0.24;
+    let bounciness = 0.17 + (localIdx % 3) * 0.03;
+
+    if (chapter === 0) {
+      if (localIdx % 3 === 1) windMax = 35 + localIdx * 6;
+      if (localIdx % 3 === 2) {
+        platterMoveAmp = 18 + localIdx * 2.5;
+        platterMoveSpeed = 1.05 + localIdx * 0.06;
+      }
+    } else if (chapter === 1) {
+      windMax = localIdx === 0 ? 0 : 48 + localIdx * 5;
+      if (localIdx >= 2 && localIdx % 2 === 1) {
+        platterMoveAmp = 22 + localIdx * 2;
+        platterMoveSpeed = 1.2 + localIdx * 0.05;
+      }
+    } else if (chapter === 2) {
+      windMax = 72 + localIdx * 6;
+      platterMoveAmp = localIdx % 2 === 0 ? 20 + localIdx * 2 : 30 + localIdx * 1.5;
+      platterMoveSpeed = 1.3 + localIdx * 0.05;
+    } else if (chapter === 3) {
+      // 极速火山烤炉：高重力 + 快摆速
+      gravity = 1.55 + localIdx * 0.06;
+      wobbleSpeed = 2.45 + localIdx * 0.09;
+      windMax = localIdx % 2 === 0 ? 64 + localIdx * 5 : 42 + localIdx * 4;
+      platterMoveAmp = localIdx >= 4 ? 26 + localIdx : 14;
+      platterMoveSpeed = 1.5 + localIdx * 0.04;
+      bounciness = 0.16;
+    } else if (chapter === 4) {
+      // 冰霜极地滑盘：低摩擦 + 滑动餐盘
+      friction = Math.max(0.56, 0.74 - localIdx * 0.015);
+      bounciness = 0.28 + localIdx * 0.015;
+      windMax = 68 + localIdx * 6;
+      platterMoveAmp = 28 + localIdx * 1.6;
+      platterMoveSpeed = 1.45 + localIdx * 0.06;
+    } else {
+      // 传奇米其林殿堂：全要素综合挑战
+      windMax = 105 + localIdx * 5;
+      platterMoveAmp = 32 + localIdx * 1.4;
+      platterMoveSpeed = 1.65 + localIdx * 0.05;
+      gravity = 1.45 + localIdx * 0.05;
+      wobbleSpeed = 2.75 + localIdx * 0.08;
+      friction = Math.max(0.68, 0.88 - localIdx * 0.018);
+    }
+
+    const subtitleParts: string[] = [];
+    if (windMax > 0) subtitleParts.push(`阵风 ${Math.round(windMax)}`);
+    if (platterMoveAmp > 0) subtitleParts.push('移动餐盘');
+    if (friction < 0.8) subtitleParts.push('冰滑低摩擦');
+    if (gravity >= 1.55) subtitleParts.push('高倍重力');
+    if (subtitleParts.length === 0) subtitleParts.push('平稳手感');
+    subtitleParts.push(`堆叠 ${targetHeight} 层`);
+
+    stages.push({
+      id,
+      name: CHAPTER_STAGE_NAMES[chapter][localIdx],
+      subtitle: subtitleParts.join(' · '),
+      targetHeight,
+      twoStarScore,
+      threeStarScore,
+      windMax: Math.round(windMax),
+      windPeriod: Number(windPeriod.toFixed(1)),
+      platterMoveAmp: Math.round(platterMoveAmp),
+      platterMoveSpeed: Number(platterMoveSpeed.toFixed(2)),
+      specialRatio: Math.min(0.65, Number((0.18 + progress * 0.45).toFixed(2))),
+      config: {
+        gravity: Number(gravity.toFixed(2)),
+        wobbleSpeed: Number(wobbleSpeed.toFixed(2)),
+        wobbleRange,
+        friction: Number(friction.toFixed(2)),
+        bounciness: Number(bounciness.toFixed(2)),
+      },
+    });
+  }
+  return stages;
+}
+
+export const CAMPAIGN_STAGES: StageDefinition[] = buildCampaignStages();
+
+export const MAX_BOOSTER_STOCK = 5;
+
+export interface EndlessPhaseState {
+  phaseIndex: number;
+  title: string;
+  badgeText: string;
+  windMax: number;
+  windPeriod: number;
+  platterMoveAmp: number;
+  platterMoveSpeed: number;
+  frictionOverride: number | null;
+  gravityMult: number;
+}
+
+export interface StageGuideBanner {
+  title: string;
+  detail: string;
+  accent: string;
+  timer: number;
+}
+
+export class GameCore {
+  // ... kept intact below
+
+  private platform: IPlatformAdapter;
+
+  public state: GameState = 'TITLE';
+  public previousState: GameState = 'TITLE';
+  public howToPlayReturnState: GameState = 'PAUSED';
+
+  public highContrast = false;
+  public reducedMotion = false;
+
+  public activeConfig: PhysicsConfig = { ...DEFAULT_PHYSICS };
+  public customConfig: PhysicsConfig = { ...DEFAULT_PHYSICS };
+  public labModeConfigs: PhysicsConfig[] = [];
+  public activeModeName = '经典模式';
+  public activeChallengeCode = 'CLASSIC';
+  public activeStage: StageDefinition | null = null;
+  public isTestingLabChallenge = false;
+  public labVerifiedCode: string | null = null;
+
+  public stageProgress: Record<number, StageProgressEntry> = {};
+  public stageSelectPage = 0;
+  public unlockedFlavors: boolean[] = PIZZA_FLAVORS.map(() => false);
+  public catalogPage = 0;
+  public lastClearedStars = 0;
+
+  public score = 0;
+  public bestScore = 0;
+  public bestHeight = 0;
+  public combo = 0;
+  public maxCombo = 0;
+  public perfectCount = 0;
+  public totalDrops = 0;
+  public streakNoticeTimer = 0;
+  public honeyRushActive = false;
+  public stabilizeTimer = 0;
+  public readonly stabilizeDuration = 4.5;
+  public stack: StackedPizza[] = [];
+  public fallingPizza: FallingPizza = {
+    active: false,
+    flavorIndex: 0,
+    x: WORLD_CENTER_X,
+    y: SWING_SCREEN_Y,
+    vy: 0,
+    vx: 0,
+    rotation: 0,
+    vRot: 0,
+    missed: false,
+  };
+  public glazeRing: GlazeRing | null = null;
+  private dropsSinceGlaze = 0;
+
+  public swingPhase = 0;
+  public swingX = WORLD_CENTER_X;
+  public swingY = SWING_SCREEN_Y;
+  public swingAngle = 0;
+  public nextFlavorIndex = 0;
+  public spawnCooldown = 0;
+  private dropBufferTimer = 0;
+
+  public currentWind = 0;
+  public platterOffsetX = 0;
+  private platterPhase = 0;
+  private lastWindDirSign = 0;
+
+  public towerAngle = 0;
+  public towerAngularVel = 0;
+  public centerOfMass = 0;
+  public wobbleDanger = 0;
+  private wobbleSoundCooldown = 0;
+
+  public isCollapsing = false;
+  public collapseTimer = 0;
+  public cameraY = 0;
+  public targetCameraY = 0;
+  public hitstopTimer = 0;
+  public shakeTime = 0;
+  public shakeMagnitude = 0;
+  public elapsedTime = 0;
+
+  public particles: Particle[] = [];
+  public rings: ShockwaveRing[] = [];
+  public floatingTexts: FloatingText[] = [];
+  public starbursts: StarburstBadge[] = [];
+
+  public toastMessage = '';
+  public toastTimer = 0;
+
+  // IAA 激励广告与增益道具状态（与局内自然触发机制完全独立计算）
+  public boosters: BoosterInventory = { shield: 0, honey: 0, glaze: 0, magnet: 0 };
+  public runBoosters: BoosterInventory = { shield: 0, honey: 0, glaze: 0, magnet: 0 };
+  public shieldBoostTimer = 0;
+  public readonly shieldBoostDuration = 6.0;
+  public honeyBoostDrops = 0;
+  public glazeBoostRemaining = 0;
+  public boosterGlazeRing: GlazeRing | null = null;
+  public magnetDropsRemaining = 0;
+  public revivedThisRun = false;
+  public doubleClaimedThisRun = false;
+  public isAdBusy = false;
+  public completedRunsCount = 0;
+  public supplyReturnState: GameState = 'TITLE';
+  public adModal: AdModalState | null = null;
+  private lastRecordedEntryId: string | null = null;
+  private lastEndlessPhaseIdx = 0;
+
+  // 第一关「新手试营业」玩法引导状态
+  public stage1IdleTimer = 0;
+  public stageGuideBanner: StageGuideBanner | null = null;
+  private stage1ShownTips = new Set<string>();
+
+  public leaderboard: LeaderboardEntry[] = [];
+  public leaderboardTab: LeaderboardTab = 'ALL';
+
+  public codeInputBuffer = 'PZ-';
+  public codeInputError = '';
+
+  public readonly presets: PresetChallenge[];
+
+  constructor(platform: IPlatformAdapter) {
+    this.platform = platform;
+
+    this.platform.setWebAdHandler((_placement, rewardTitle) => {
+      return new Promise<boolean>((resolve) => {
+        this.adModal = {
+          active: true,
+          title: rewardTitle,
+          timer: 2.4,
+          duration: 2.4,
+          onComplete: resolve,
+        };
+      });
+    });
+
+    this.presets = [
+      {
+        name: '平衡厨房',
+        tag: '无风静盘 · 均衡调整重力/摆速/摩擦',
+        code: 'CLASSIC',
+        config: { ...DEFAULT_PHYSICS, labMode: 0 },
+      },
+      {
+        name: '月球厨房',
+        tag: '低重飘浮 + 高弹微风 · 慢落修正手感',
+        code: this.encodeChallengeCode({
+          gravity: 0.65,
+          wobbleSpeed: 1.5,
+          wobbleRange: 108,
+          friction: 1.05,
+          bounciness: 0.42,
+          windMax: 35,
+          platterMoveAmp: 0,
+          labMode: 1,
+        }),
+        config: {
+          gravity: 0.65,
+          wobbleSpeed: 1.5,
+          wobbleRange: 108,
+          friction: 1.05,
+          bounciness: 0.42,
+          windMax: 35,
+          platterMoveAmp: 0,
+          labMode: 1,
+        },
+      },
+      {
+        name: '暴风露台',
+        tag: '强力阵风吹袭 · 看风向标提前逆风预判',
+        code: this.encodeChallengeCode({
+          gravity: 1.15,
+          wobbleSpeed: 2.2,
+          wobbleRange: 106,
+          friction: 0.9,
+          bounciness: 0.2,
+          windMax: 85,
+          platterMoveAmp: 0,
+          labMode: 2,
+        }),
+        config: {
+          gravity: 1.15,
+          wobbleSpeed: 2.2,
+          wobbleRange: 106,
+          friction: 0.9,
+          bounciness: 0.2,
+          windMax: 85,
+          platterMoveAmp: 0,
+          labMode: 2,
+        },
+      },
+      {
+        name: '极限滑轨',
+        tag: '移动餐盘 + 冰面滑移 · 高速节奏挑战',
+        code: this.encodeChallengeCode({
+          gravity: 1.75,
+          wobbleSpeed: 2.8,
+          wobbleRange: 108,
+          friction: 0.55,
+          bounciness: 0.28,
+          windMax: 30,
+          platterMoveAmp: 24,
+          labMode: 3,
+        }),
+        config: {
+          gravity: 1.75,
+          wobbleSpeed: 2.8,
+          wobbleRange: 108,
+          friction: 0.55,
+          bounciness: 0.28,
+          windMax: 30,
+          platterMoveAmp: 24,
+          labMode: 3,
+        },
+      },
+    ];
+    this.labModeConfigs = this.presets.map((p) => this.clampConfig({ ...p.config }));
+
+    this.initDefaultStages();
+    this.loadPersistentState();
+    this.resetRunState();
+  }
+
+  private initDefaultStages(): void {
+    for (const s of CAMPAIGN_STAGES) {
+      this.stageProgress[s.id] = {
+        unlocked: s.id === 1,
+        stars: 0,
+        bestScore: 0,
+        bestHeight: 0,
+      };
+    }
+  }
+
+  private loadPersistentState(): void {
+    const rawRecords = this.platform.loadData(STORAGE_RECORDS_KEY);
+    if (rawRecords) {
+      try {
+        const parsed = JSON.parse(rawRecords) as LeaderboardEntry[];
+        if (Array.isArray(parsed)) this.leaderboard = parsed;
+      } catch {
+        this.leaderboard = [];
+      }
+    }
+    this.recomputeBestScore();
+
+    const rawCfg = this.platform.loadData(STORAGE_CUSTOM_CFG_KEY);
+    if (rawCfg) {
+      try {
+        const parsed = JSON.parse(rawCfg) as Partial<PhysicsConfig>;
+        this.customConfig = this.clampConfig({ ...DEFAULT_PHYSICS, ...parsed });
+        const mIdx = Math.max(0, Math.min(this.presets.length - 1, this.customConfig.labMode ?? 0));
+        this.labModeConfigs[mIdx] = { ...this.customConfig };
+      } catch {
+        this.customConfig = { ...DEFAULT_PHYSICS };
+      }
+    }
+
+    const rawStages = this.platform.loadData(STORAGE_STAGES_KEY);
+    if (rawStages) {
+      try {
+        const parsed = JSON.parse(rawStages) as Record<number, StageProgressEntry>;
+        for (const s of CAMPAIGN_STAGES) {
+          if (parsed[s.id]) {
+            this.stageProgress[s.id] = {
+              unlocked: s.id === 1 ? true : Boolean(parsed[s.id].unlocked),
+              stars: Number(parsed[s.id].stars) || 0,
+              bestScore: Number(parsed[s.id].bestScore) || 0,
+              bestHeight: Number(parsed[s.id].bestHeight) || 0,
+            };
+          }
+        }
+      } catch {
+        // keep defaults
+      }
+    }
+
+    const rawCatalog = this.platform.loadData(STORAGE_CATALOG_KEY);
+    if (rawCatalog) {
+      try {
+        const parsed = JSON.parse(rawCatalog) as boolean[];
+        if (Array.isArray(parsed)) {
+          for (let i = 0; i < PIZZA_FLAVORS.length; i++) {
+            if (parsed[i]) this.unlockedFlavors[i] = true;
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    const rawPrefs = this.platform.loadData(STORAGE_PREFS_KEY);
+    if (rawPrefs) {
+      try {
+        const parsed = JSON.parse(rawPrefs) as { highContrast?: boolean; reducedMotion?: boolean };
+        this.highContrast = Boolean(parsed.highContrast);
+        this.reducedMotion = Boolean(parsed.reducedMotion);
+      } catch {
+        // ignore
+      }
+    }
+
+    const rawBoosters = this.platform.loadData(STORAGE_BOOSTERS_KEY);
+    if (rawBoosters) {
+      try {
+        const parsed = JSON.parse(rawBoosters) as Partial<BoosterInventory>;
+        this.boosters = {
+          shield: Math.min(MAX_BOOSTER_STOCK, Math.max(0, Number(parsed.shield) || 0)),
+          honey: Math.min(MAX_BOOSTER_STOCK, Math.max(0, Number(parsed.honey) || 0)),
+          glaze: Math.min(MAX_BOOSTER_STOCK, Math.max(0, Number(parsed.glaze) || 0)),
+          magnet: Math.min(MAX_BOOSTER_STOCK, Math.max(0, Number(parsed.magnet) || 0)),
+        };
+      } catch {
+        this.boosters = { shield: 0, honey: 0, glaze: 0, magnet: 0 };
+      }
+    }
+  }
+
+  private saveBoosters(): void {
+    this.platform.saveData(STORAGE_BOOSTERS_KEY, JSON.stringify(this.boosters));
+  }
+
+  private savePrefs(): void {
+    this.platform.saveData(
+      STORAGE_PREFS_KEY,
+      JSON.stringify({ highContrast: this.highContrast, reducedMotion: this.reducedMotion }),
+    );
+  }
+
+  public toggleHighContrast(): void {
+    this.highContrast = !this.highContrast;
+    this.savePrefs();
+  }
+
+  public toggleReducedMotion(): void {
+    this.reducedMotion = !this.reducedMotion;
+    if (this.reducedMotion) {
+      this.shakeTime = 0;
+      this.shakeMagnitude = 0;
+    }
+    this.savePrefs();
+  }
+
+  private saveStageProgress(): void {
+    this.platform.saveData(STORAGE_STAGES_KEY, JSON.stringify(this.stageProgress));
+  }
+
+  private unlockFlavor(flavorIdx: number): void {
+    // 风味图鉴仅在主厨闯关模式内解锁，不在无尽模式解锁
+    if (!this.activeStage) return;
+    if (flavorIdx >= 0 && flavorIdx < PIZZA_FLAVORS.length && !this.unlockedFlavors[flavorIdx]) {
+      this.unlockedFlavors[flavorIdx] = true;
+      this.platform.saveData(STORAGE_CATALOG_KEY, JSON.stringify(this.unlockedFlavors));
+      this.showToast(`解锁新菜谱：${PIZZA_FLAVORS[flavorIdx].name}！`, 2.4);
+    }
+  }
+
+  private recomputeBestScore(): void {
+    let best = 0;
+    let maxH = 0;
+    for (const r of this.leaderboard) {
+      if (r.score > best) best = r.score;
+      if (r.height > maxH) maxH = r.height;
+    }
+    this.bestScore = best;
+    this.bestHeight = maxH;
+  }
+
+  public getTotalStars(): number {
+    let sum = 0;
+    for (const s of CAMPAIGN_STAGES) {
+      sum += this.stageProgress[s.id]?.stars ?? 0;
+    }
+    return sum;
+  }
+
+  public clampConfig(cfg: PhysicsConfig): PhysicsConfig {
+    return {
+      gravity: Math.round(Math.max(0.55, Math.min(2.4, cfg.gravity)) * 20) / 20,
+      wobbleSpeed: Math.round(Math.max(1.2, Math.min(3.8, cfg.wobbleSpeed)) * 10) / 10,
+      wobbleRange: Math.round(Math.max(70, Math.min(130, cfg.wobbleRange))),
+      friction: Math.round(Math.max(0.45, Math.min(1.5, cfg.friction)) * 20) / 20,
+      bounciness: Math.round(Math.max(0.05, Math.min(0.55, cfg.bounciness)) * 20) / 20,
+      windMax: Math.round(Math.max(0, Math.min(120, cfg.windMax ?? 0)) / 5) * 5,
+      platterMoveAmp: Math.round(Math.max(0, Math.min(36, cfg.platterMoveAmp ?? 0)) / 2) * 2,
+      labMode: Math.max(0, Math.min(3, Math.round(cfg.labMode ?? 0))),
+    };
+  }
+
+  public saveCustomConfig(): void {
+    this.customConfig = this.clampConfig(this.customConfig);
+    const mIdx = Math.max(0, Math.min(this.presets.length - 1, this.customConfig.labMode ?? 0));
+    this.labModeConfigs[mIdx] = { ...this.customConfig };
+    this.platform.saveData(STORAGE_CUSTOM_CFG_KEY, JSON.stringify(this.customConfig));
+  }
+
+  public selectLabPreset(idx: number): void {
+    const safeIdx = Math.max(0, Math.min(this.presets.length - 1, idx));
+    const currentIdx = Math.max(0, Math.min(this.presets.length - 1, this.customConfig.labMode ?? 0));
+    this.labModeConfigs[currentIdx] = this.clampConfig(this.customConfig);
+    this.customConfig = this.clampConfig({
+      ...(this.labModeConfigs[safeIdx] ?? this.presets[safeIdx].config),
+      labMode: safeIdx,
+    });
+    this.saveCustomConfig();
+  }
+
+  public resetLabCurrentMode(): void {
+    const idx = Math.max(0, Math.min(this.presets.length - 1, this.customConfig.labMode ?? 0));
+    const base = this.presets[idx]?.config ?? DEFAULT_PHYSICS;
+    this.customConfig = this.clampConfig({ ...base, labMode: idx });
+    this.labModeConfigs[idx] = { ...this.customConfig };
+    this.saveCustomConfig();
+  }
+
+  public encodeChallengeCode(cfg: PhysicsConfig): string {
+    const c = this.clampConfig(cfg);
+    const gIdx = Math.min(35, Math.max(0, Math.round(((c.gravity - 0.55) / 1.85) * 35)));
+    const wIdx = Math.min(35, Math.max(0, Math.round(((c.wobbleSpeed - 1.2) / 2.6) * 35)));
+    const rIdx = Math.min(35, Math.max(0, Math.round(((c.wobbleRange - 70) / 60) * 35)));
+    const fIdx = Math.min(35, Math.max(0, Math.round(((c.friction - 0.45) / 1.05) * 35)));
+    const bIdx = Math.min(35, Math.max(0, Math.round(((c.bounciness - 0.05) / 0.5) * 35)));
+    const windVal = c.windMax ?? 0;
+    const platterVal = c.platterMoveAmp ?? 0;
+    const modeVal = c.labMode ?? 0;
+
+    if (windVal === 0 && platterVal === 0 && modeVal === 0) {
+      const check = (gIdx * 3 + wIdx * 5 + rIdx * 7 + fIdx * 11 + bIdx * 13) % 36;
+      return (
+        'PZ-' +
+        BASE36[gIdx] +
+        BASE36[wIdx] +
+        BASE36[rIdx] +
+        BASE36[fIdx] +
+        BASE36[bIdx] +
+        BASE36[check]
+      );
+    }
+
+    const windIdx = Math.min(35, Math.max(0, Math.round((windVal / 120) * 35)));
+    const platterIdx = Math.min(35, Math.max(0, Math.round(platterVal)));
+    const modeIdx = Math.min(3, Math.max(0, modeVal));
+    const check9 =
+      (gIdx * 3 +
+        wIdx * 5 +
+        rIdx * 7 +
+        fIdx * 11 +
+        bIdx * 13 +
+        windIdx * 17 +
+        platterIdx * 19 +
+        modeIdx * 23) %
+      36;
+
+    return (
+      'PZ-' +
+      BASE36[gIdx] +
+      BASE36[wIdx] +
+      BASE36[rIdx] +
+      BASE36[fIdx] +
+      BASE36[bIdx] +
+      BASE36[windIdx] +
+      BASE36[platterIdx] +
+      BASE36[modeIdx] +
+      BASE36[check9]
+    );
+  }
+
+  public decodeChallengeCode(rawCode: string): PhysicsConfig | null {
+    const cleaned = rawCode.trim().toUpperCase();
+    if (cleaned === 'CLASSIC') {
+      return { ...DEFAULT_PHYSICS };
+    }
+    const body = cleaned.startsWith('PZ-') ? cleaned.slice(3) : cleaned;
+    if (body.length !== 6 && body.length !== 9) return null;
+
+    const nums: number[] = [];
+    for (let i = 0; i < body.length; i++) {
+      const idx = BASE36.indexOf(body[i]);
+      if (idx < 0) return null;
+      nums.push(idx);
+    }
+
+    if (body.length === 6) {
+      const expectedCheck =
+        (nums[0] * 3 + nums[1] * 5 + nums[2] * 7 + nums[3] * 11 + nums[4] * 13) % 36;
+      if (nums[5] !== expectedCheck) return null;
+
+      return this.clampConfig({
+        gravity: 0.55 + (nums[0] / 35) * 1.85,
+        wobbleSpeed: 1.2 + (nums[1] / 35) * 2.6,
+        wobbleRange: 70 + (nums[2] / 35) * 60,
+        friction: 0.45 + (nums[3] / 35) * 1.05,
+        bounciness: 0.05 + (nums[4] / 35) * 0.5,
+        windMax: 0,
+        platterMoveAmp: 0,
+        labMode: 0,
+      });
+    }
+
+    const expectedCheck9 =
+      (nums[0] * 3 +
+        nums[1] * 5 +
+        nums[2] * 7 +
+        nums[3] * 11 +
+        nums[4] * 13 +
+        nums[5] * 17 +
+        nums[6] * 19 +
+        nums[7] * 23) %
+      36;
+    if (nums[8] !== expectedCheck9) return null;
+
+    return this.clampConfig({
+      gravity: 0.55 + (nums[0] / 35) * 1.85,
+      wobbleSpeed: 1.2 + (nums[1] / 35) * 2.6,
+      wobbleRange: 70 + (nums[2] / 35) * 60,
+      friction: 0.45 + (nums[3] / 35) * 1.05,
+      bounciness: 0.05 + (nums[4] / 35) * 0.5,
+      windMax: (nums[5] / 35) * 120,
+      platterMoveAmp: nums[6],
+      labMode: nums[7],
+    });
+  }
+
+  public showToast(msg: string, duration = 2.2): void {
+    this.toastMessage = msg;
+    this.toastTimer = duration;
+  }
+
+  public isEndlessClassic(): boolean {
+    return this.activeStage === null && this.activeChallengeCode === 'CLASSIC';
+  }
+
+  public getEndlessPhase(): EndlessPhaseState | null {
+    if (!this.isEndlessClassic()) return null;
+    const h = this.stack.length;
+    const phaseIndex = Math.floor(h / 5);
+
+    if (phaseIndex === 0) {
+      return {
+        phaseIndex: 0,
+        title: '暖心厨房',
+        badgeText: '平稳热身',
+        windMax: 0,
+        windPeriod: 5.5,
+        platterMoveAmp: 0,
+        platterMoveSpeed: 0,
+        frictionOverride: null,
+        gravityMult: 1.0,
+      };
+    }
+    if (phaseIndex === 1) {
+      return {
+        phaseIndex: 1,
+        title: '屋顶微风',
+        badgeText: '阵风来袭',
+        windMax: 52,
+        windPeriod: 5.4,
+        platterMoveAmp: 0,
+        platterMoveSpeed: 0,
+        frictionOverride: null,
+        gravityMult: 1.0,
+      };
+    }
+    if (phaseIndex === 2) {
+      return {
+        phaseIndex: 2,
+        title: '旋转餐盘',
+        badgeText: '移动底座',
+        windMax: 0,
+        windPeriod: 5.2,
+        platterMoveAmp: 24,
+        platterMoveSpeed: 1.15,
+        frictionOverride: null,
+        gravityMult: 1.0,
+      };
+    }
+    if (phaseIndex === 3) {
+      return {
+        phaseIndex: 3,
+        title: '冰霜滑盘',
+        badgeText: '阵风 · 易打滑',
+        windMax: 64,
+        windPeriod: 4.8,
+        platterMoveAmp: 18,
+        platterMoveSpeed: 1.25,
+        frictionOverride: 0.74,
+        gravityMult: 1.05,
+      };
+    }
+    if (phaseIndex === 4) {
+      return {
+        phaseIndex: 4,
+        title: '烈焰急单',
+        badgeText: '强风 · 加速落盘',
+        windMax: 78,
+        windPeriod: 4.3,
+        platterMoveAmp: 22,
+        platterMoveSpeed: 1.35,
+        frictionOverride: null,
+        gravityMult: 1.24,
+      };
+    }
+
+    const cycle = (phaseIndex - 5) % 4;
+    const tier = Math.min(4, Math.floor((phaseIndex - 5) / 4));
+    if (cycle === 0) {
+      return {
+        phaseIndex,
+        title: '狂风滑轨',
+        badgeText: `强风 ${82 + tier * 7} · 移动盘`,
+        windMax: 82 + tier * 7,
+        windPeriod: Math.max(3.3, 4.4 - tier * 0.2),
+        platterMoveAmp: 26 + tier * 2,
+        platterMoveSpeed: 1.42 + tier * 0.06,
+        frictionOverride: null,
+        gravityMult: 1.12,
+      };
+    }
+    if (cycle === 1) {
+      return {
+        phaseIndex,
+        title: '极地暴风',
+        badgeText: '低摩擦 · 寒风',
+        windMax: 74 + tier * 6,
+        windPeriod: Math.max(3.4, 4.6 - tier * 0.2),
+        platterMoveAmp: 24 + tier * 2,
+        platterMoveSpeed: 1.38 + tier * 0.05,
+        frictionOverride: 0.68,
+        gravityMult: 1.1,
+      };
+    }
+    if (cycle === 2) {
+      return {
+        phaseIndex,
+        title: '熔炉极速',
+        badgeText: '高重力 · 快节奏',
+        windMax: 66 + tier * 6,
+        windPeriod: 4.1,
+        platterMoveAmp: 20 + tier * 2,
+        platterMoveSpeed: 1.5,
+        frictionOverride: null,
+        gravityMult: 1.32 + tier * 0.04,
+      };
+    }
+    return {
+      phaseIndex,
+      title: '米其林风暴',
+      badgeText: '全要素终极挑战',
+      windMax: 92 + tier * 6,
+      windPeriod: Math.max(3.1, 4.0 - tier * 0.15),
+      platterMoveAmp: 30 + tier * 2,
+      platterMoveSpeed: 1.55 + tier * 0.06,
+      frictionOverride: 0.76,
+      gravityMult: 1.22 + tier * 0.03,
+    };
+  }
+
+  public getActiveWindMax(): number {
+    if (this.activeStage) return this.activeStage.windMax;
+    if (this.isEndlessClassic()) return this.getEndlessPhase()?.windMax ?? 0;
+    return this.activeConfig.windMax ?? 0;
+  }
+
+  public getActivePlatterMoveAmp(): number {
+    if (this.activeStage) return this.activeStage.platterMoveAmp;
+    if (this.isEndlessClassic()) return this.getEndlessPhase()?.platterMoveAmp ?? 0;
+    return this.activeConfig.platterMoveAmp ?? 0;
+  }
+
+  public getEffectiveFriction(): number {
+    const endless = this.getEndlessPhase();
+    if (endless?.frictionOverride !== null && endless?.frictionOverride !== undefined) {
+      return endless.frictionOverride;
+    }
+    return this.activeConfig.friction;
+  }
+
+  public getEffectiveGravity(): number {
+    const endless = this.getEndlessPhase();
+    return this.activeConfig.gravity * (endless?.gravityMult ?? 1.0);
+  }
+
+  private triggerStage1Tip(
+    key: string,
+    title: string,
+    detail: string,
+    accent = '#FDE047',
+    duration = 4.4,
+  ): void {
+    if (this.activeStage?.id !== 1 || this.stage1ShownTips.has(key)) return;
+    this.stage1ShownTips.add(key);
+    this.stageGuideBanner = { title, detail, accent, timer: duration };
+  }
+
+  public startClassicGame(): void {
+    this.activeConfig = { ...DEFAULT_PHYSICS };
+    this.activeModeName = '经典无尽';
+    this.activeChallengeCode = 'CLASSIC';
+    this.activeStage = null;
+    this.isTestingLabChallenge = false;
+    this.resetRunState();
+    this.state = 'PLAYING';
+    this.platform.noteRunStarted();
+    const brought = Object.values(this.runBoosters).reduce((a, b) => a + b, 0);
+    if (brought > 0) {
+      this.showToast(`已从补给站带入 ${brought} 件道具（每样限 1 个）`, 2.2);
+    }
+  }
+
+  public startStage(stage: StageDefinition): void {
+    const prog = this.stageProgress[stage.id];
+    if (!prog?.unlocked) {
+      this.platform.playSound('wobble');
+      this.showToast(`需先通关第 ${stage.id - 1} 关解锁！`);
+      return;
+    }
+    this.activeStage = stage;
+    this.activeConfig = { ...stage.config };
+    this.activeModeName = `第${stage.id}关 · ${stage.name}`;
+    this.activeChallengeCode = `STAGE-${stage.id}`;
+    this.isTestingLabChallenge = false;
+    this.resetRunState();
+    this.state = 'PLAYING';
+    this.platform.noteRunStarted();
+    if (stage.id === 1) {
+      this.stageGuideBanner = {
+        title: '新手试营业 · 目标 6 层',
+        detail: '观察上方披萨摆动，对准白色光圈轻触屏幕即可投放！',
+        accent: '#6EE7B7',
+        timer: 3.0,
+      };
+    } else {
+      this.showToast(`订单目标：堆叠 ${stage.targetHeight} 层！`, 2.0);
+    }
+  }
+
+  /**
+   * 好友分享卡片进入：解析启动参数里的挑战码并直接开局。
+   * 无效码只提示、不打断标题页。
+   */
+  public applyChallengeCode(raw: string): boolean {
+    const decoded = this.decodeChallengeCode(raw);
+    if (!decoded) {
+      this.showToast('好友挑战码无效或已损坏');
+      return false;
+    }
+    const upper = raw.trim().toUpperCase();
+    this.customConfig = { ...decoded };
+    this.startChallengeGame(decoded, '好友挑战', upper, false);
+    this.showToast(`好友挑战：${upper}`, 2.6);
+    return true;
+  }
+
+  public startChallengeGame(
+    config: PhysicsConfig,
+    modeName: string,
+    code: string,
+    fromLab = false,
+  ): void {
+    this.activeStage = null;
+    this.activeConfig = this.clampConfig(config);
+    this.activeModeName = modeName;
+    this.activeChallengeCode = code;
+    this.isTestingLabChallenge = fromLab;
+    this.resetRunState();
+    this.state = 'PLAYING';
+    this.platform.noteRunStarted();
+  }
+
+  public restartCurrentGame(): void {
+    this.resetRunState();
+    this.state = 'PLAYING';
+    this.platform.noteRunStarted();
+  }
+
+  /**
+   * 过关结算 → 下一关：先尝试插屏（频控由 AdService 负责），关闭后再开始下一关。
+   * 这样插屏不会压住结算界面，也不会在关卡运行中弹出。
+   */
+  public async advanceAfterStageClear(): Promise<void> {
+    if (this.isAdBusy) return;
+    this.isAdBusy = true;
+    try {
+      await this.platform.showInterstitialAd('stage_clear');
+    } finally {
+      this.isAdBusy = false;
+    }
+    const currId = this.activeStage?.id ?? 0;
+    const next = CAMPAIGN_STAGES.find((s) => s.id === currId + 1);
+    if (next) this.startStage(next);
+    else this.openStageSelect();
+  }
+
+  /** 再来一局：同样先放过场插屏，再重开。 */
+  public async retryWithTransitionAd(): Promise<void> {
+    if (this.isAdBusy) return;
+    this.isAdBusy = true;
+    try {
+      await this.platform.showInterstitialAd('game_over');
+    } finally {
+      this.isAdBusy = false;
+    }
+    this.restartCurrentGame();
+  }
+
+  /**
+   * 回到标题页。
+   * 必须清掉上一局的塔、粒子、相机偏移与倾角：否则"返回主页"会把倒塌的一半塔
+   * 和残留相机位置画在标题界面上（餐盘/披萨叠住"开始叠披萨"按钮）。
+   */
+  public returnToTitle(): void {
+    this.activeStage = null;
+    this.activeConfig = { ...DEFAULT_PHYSICS };
+    this.activeModeName = '经典模式';
+    this.activeChallengeCode = 'CLASSIC';
+    this.isTestingLabChallenge = false;
+    this.supplyReturnState = 'TITLE';
+    this.howToPlayReturnState = 'TITLE';
+    this.resetRunState();
+    this.previousState = 'TITLE';
+    this.state = 'TITLE';
+  }
+
+  public openStageSelect(): void {
+    this.previousState = this.state;
+    this.state = 'STAGE_SELECT';
+  }
+
+  public openCatalog(): void {
+    this.previousState = this.state;
+    this.state = 'CATALOG';
+  }
+
+  public openLab(): void {
+    this.previousState = this.state;
+    this.state = 'LAB';
+  }
+
+  public openLeaderboard(tab?: LeaderboardTab): void {
+    this.previousState = this.state;
+    // 未显式指定时按当前对局模式选默认页：经典无尽 → 经典，闯关 → 闯关，趣味挑战 → 趣味
+    this.leaderboardTab = tab ?? this.getDefaultLeaderboardTab();
+    this.state = 'LEADERBOARD';
+  }
+
+  /** 当前模式对应的默认榜单页。 */
+  public getDefaultLeaderboardTab(): LeaderboardTab {
+    if (this.activeStage) return 'STAGE';
+    if (this.activeChallengeCode === 'CLASSIC') return 'CLASSIC';
+    return 'CHALLENGE';
+  }
+
+  public openHowToPlay(returnTo?: GameState): void {
+    this.howToPlayReturnState = returnTo ?? this.state;
+    this.state = 'HOW_TO_PLAY';
+  }
+
+  public closeHowToPlay(): void {
+    this.state = this.howToPlayReturnState || 'TITLE';
+  }
+
+  public openSupply(returnTo?: GameState): void {
+    this.supplyReturnState = returnTo ?? this.state;
+    this.state = 'SUPPLY';
+  }
+
+  public closeSupply(): void {
+    this.state = this.supplyReturnState || 'TITLE';
+  }
+
+  public cancelAdModal(): void {
+    if (!this.adModal) return;
+    const cb = this.adModal.onComplete;
+    this.adModal = null;
+    this.isAdBusy = false;
+    this.platform.playSound('click');
+    this.showToast('未完整观看广告，未获得奖励');
+    cb?.(false);
+  }
+
+  public async watchAdForBooster(type: BoosterType): Promise<boolean> {
+    if (this.isAdBusy) return false;
+    if (this.boosters[type] >= MAX_BOOSTER_STOCK) {
+      this.platform.playSound('wobble');
+      this.showToast(`该道具库存已满（上限 ${MAX_BOOSTER_STOCK} 个）`);
+      return false;
+    }
+    const meta: Record<BoosterType, { placement: 'booster_shield' | 'booster_honey' | 'booster_glaze' | 'booster_magnet'; title: string; toast: string }> = {
+      shield: { placement: 'booster_shield', title: '看广告领取 稳塔护盾 ×1', toast: '获得 稳塔护盾 ×1！' },
+      honey: { placement: 'booster_honey', title: '看广告领取 双倍蜂蜜 ×1', toast: '获得 双倍蜂蜜 ×1！' },
+      glaze: { placement: 'booster_glaze', title: '看广告领取 糖霜环 ×1', toast: '获得 糖霜环 ×1！' },
+      magnet: { placement: 'booster_magnet', title: '看广告领取 精准磁吸 ×1', toast: '获得 精准磁吸 ×1！' },
+    };
+    const info = meta[type];
+    this.isAdBusy = true;
+    this.showToast('正在加载广告…', 1.2);
+    const result = await this.platform.showRewardedAd(info.placement, info.title);
+    this.isAdBusy = false;
+    if (result === 'rewarded') {
+      this.boosters[type] = Math.min(MAX_BOOSTER_STOCK, this.boosters[type] + 1);
+      this.saveBoosters();
+      this.platform.playSound('victory');
+      this.showToast(`${info.toast}（当前 ${this.boosters[type]}/${MAX_BOOSTER_STOCK}）`, 2.0);
+      return true;
+    }
+    this.showAdFailureToast(result);
+    return false;
+  }
+
+  /** 广告四态的统一失败提示，避免"点了没反应"。 */
+  private showAdFailureToast(result: 'cancelled' | 'unavailable' | 'error'): void {
+    if (result === 'cancelled') {
+      this.showToast('未完整观看广告，未获得奖励');
+    } else if (result === 'unavailable') {
+      this.showToast('广告暂时不可用，请稍后再试');
+    } else {
+      this.showToast('广告加载失败，请检查网络后重试');
+    }
+  }
+
+  public useRunBooster(type: BoosterType): void {
+    // 仅在无尽关卡内有效；主厨闯关禁用道具；局内不弹广告，只可使用开局带入的道具
+    if (this.activeStage || this.state !== 'PLAYING' || this.isCollapsing || this.isAdBusy) return;
+    if (this.runBoosters[type] <= 0) {
+      this.platform.playSound('wobble');
+      this.showToast(
+        this.boosters[type] <= 0
+          ? '补给站暂无该道具，请在主界面「补给」看广告获取'
+          : '本局该道具已用完（每局每样限用 1 个）',
+      );
+      return;
+    }
+
+    this.runBoosters[type] -= 1;
+    if (this.boosters[type] > 0) {
+      this.boosters[type] -= 1;
+      this.saveBoosters();
+    }
+
+    const cx = WORLD_CENTER_X + this.platterOffsetX;
+    const topY =
+      this.stack.length > 0
+        ? this.stack[this.stack.length - 1].localY + this.cameraY
+        : PLATTER_WORLD_Y + this.cameraY;
+
+    if (type === 'shield') {
+      this.towerAngle *= 0.15;
+      this.towerAngularVel = 0;
+      for (const item of this.stack) {
+        item.targetTilt *= 0.25;
+        item.localTilt *= 0.25;
+      }
+      this.shieldBoostTimer = this.shieldBoostDuration;
+      this.platform.playSound('anchor');
+      this.spawnRing(cx, topY, 128, '#67E8F9', 4.5);
+      this.spawnBurst(cx, topY, '#67E8F9', 16, 'star');
+      this.showToast('道具稳塔护盾已激活（6秒防倾倒）', 2.2);
+    } else if (type === 'honey') {
+      this.honeyBoostDrops += 5;
+      this.platform.playSound('special');
+      this.spawnRing(cx, topY, 110, '#FDE047', 4.0);
+      this.spawnBurst(cx, topY, '#FDE047', 16, 'star');
+      this.showToast(`道具双倍蜂蜜激活！接下来 ${this.honeyBoostDrops} 次得分 ×2`, 2.4);
+    } else if (type === 'glaze') {
+      // 糖霜环道具：独立于自然糖霜环，接下来连续出现 3 次（含当前立即召唤的第 1 次）
+      this.glazeBoostRemaining += 3;
+      this.glazeBoostRemaining = Math.max(0, this.glazeBoostRemaining - 1);
+      this.spawnBoosterGlazeRing(4.6);
+      this.platform.playSound('glaze');
+      this.showToast('道具金色糖霜环已激活！接下来连续出现 3 次', 2.3);
+    } else if (type === 'magnet') {
+      this.magnetDropsRemaining += 3;
+      this.platform.playSound('special');
+      this.spawnRing(cx, topY, 108, '#C084FC', 4.0);
+      this.spawnBurst(cx, topY, '#E9D5FF', 14, 'star');
+      this.showToast(`精准磁吸已激活（${this.magnetDropsRemaining} 次吸附居中）`, 2.2);
+    }
+  }
+
+  public async reviveWithAd(): Promise<void> {
+    if (this.state !== 'GAME_OVER' || this.revivedThisRun || this.isAdBusy || this.stack.length === 0) {
+      return;
+    }
+    this.isAdBusy = true;
+    this.showToast('正在加载广告…', 1.2);
+    const result = await this.platform.showRewardedAd('revive', '看广告满血复活 · 稳塔继续挑战');
+    this.isAdBusy = false;
+    if (result !== 'rewarded') {
+      this.showAdFailureToast(result);
+      return;
+    }
+
+    this.revivedThisRun = true;
+    if (this.lastRecordedEntryId) {
+      this.leaderboard = this.leaderboard.filter((e) => e.id !== this.lastRecordedEntryId);
+      this.lastRecordedEntryId = null;
+      this.recomputeBestScore();
+      this.platform.saveData(STORAGE_RECORDS_KEY, JSON.stringify(this.leaderboard));
+    }
+
+    this.isCollapsing = false;
+    this.collapseTimer = 0;
+    this.fallingPizza.active = false;
+    this.fallingPizza.missed = false;
+    this.spawnCooldown = 0.25;
+    this.towerAngle = 0;
+    this.towerAngularVel = 0;
+    for (const item of this.stack) {
+      item.localOffset *= 0.6;
+      item.localTilt = 0;
+      item.localTiltVel = 0;
+      item.targetTilt = 0;
+      item.fallX = 0;
+      item.fallY = 0;
+      item.fallRot = 0;
+      item.bounced = false;
+    }
+    this.stabilizeTimer = this.stabilizeDuration;
+    this.state = 'PLAYING';
+    this.targetCameraY = Math.max(0, (this.stack.length - 4) * STACK_STEP_Y);
+    this.cameraY = this.targetCameraY;
+
+    const topItem = this.stack[this.stack.length - 1];
+    const rx = WORLD_CENTER_X + this.platterOffsetX + topItem.localOffset;
+    const ry = topItem.localY + this.cameraY;
+    this.platform.playSound('anchor');
+    this.spawnRing(rx, ry, 132, '#67E8F9', 5.0);
+    this.spawnBurst(rx, ry, '#FDE047', 22, 'star');
+    this.showToast('复活成功！塔身已扶正并开启稳塔护盾', 2.4);
+  }
+
+  public async doubleScoreWithAd(): Promise<void> {
+    if (
+      (this.state !== 'GAME_OVER' && this.state !== 'ROUND_SUMMARY') ||
+      this.doubleClaimedThisRun ||
+      this.isAdBusy ||
+      this.score <= 0
+    ) {
+      return;
+    }
+    this.isAdBusy = true;
+    this.showToast('正在加载广告…', 1.2);
+    const result = await this.platform.showRewardedAd('double_score', '看广告本局结算得分 ×2 翻倍');
+    this.isAdBusy = false;
+    if (result !== 'rewarded') {
+      this.showAdFailureToast(result);
+      return;
+    }
+
+    this.doubleClaimedThisRun = true;
+    this.score *= 2;
+    if (this.score > this.bestScore) this.bestScore = this.score;
+
+    if (this.lastRecordedEntryId) {
+      const target = this.leaderboard.find((e) => e.id === this.lastRecordedEntryId);
+      if (target) {
+        target.score = this.score;
+        this.leaderboard.sort((a, b) => b.score - a.score || b.height - a.height);
+        this.recomputeBestScore();
+        this.platform.saveData(STORAGE_RECORDS_KEY, JSON.stringify(this.leaderboard));
+      }
+    }
+
+    if (this.activeStage) {
+      let stars = 1;
+      if (this.score >= this.activeStage.threeStarScore) stars = 3;
+      else if (this.score >= this.activeStage.twoStarScore) stars = 2;
+      this.lastClearedStars = Math.max(this.lastClearedStars, stars);
+      const prev = this.stageProgress[this.activeStage.id];
+      if (prev) {
+        this.stageProgress[this.activeStage.id] = {
+          ...prev,
+          stars: Math.max(prev.stars, stars),
+          bestScore: Math.max(prev.bestScore, this.score),
+        };
+        this.saveStageProgress();
+      }
+    }
+
+    this.platform.playSound('victory');
+    this.spawnBurst(WORLD_CENTER_X, 260, '#FDE047', 24, 'star');
+    this.showToast(`翻倍成功！最终得分 ${this.score}`, 2.4);
+  }
+
+  public openCodeInput(): void {
+    this.previousState = this.state;
+    this.codeInputBuffer = 'PZ-';
+    this.codeInputError = '';
+    this.state = 'CODE_INPUT';
+  }
+
+  public appendCodeChar(ch: string): void {
+    this.codeInputError = '';
+    if (this.codeInputBuffer.length < 12) {
+      this.codeInputBuffer += ch;
+    }
+  }
+
+  public backspaceCodeChar(): void {
+    this.codeInputError = '';
+    if (this.codeInputBuffer.length > 3) {
+      this.codeInputBuffer = this.codeInputBuffer.slice(0, -1);
+    }
+  }
+
+  public clearCodeBuffer(): void {
+    this.codeInputError = '';
+    this.codeInputBuffer = 'PZ-';
+  }
+
+  public submitCodeInput(): boolean {
+    const decoded = this.decodeChallengeCode(this.codeInputBuffer);
+    if (!decoded) {
+      this.codeInputError = '挑战码无效或校验失败，请检查！';
+      this.platform.playSound('wobble');
+      return false;
+    }
+    const upper = this.codeInputBuffer.trim().toUpperCase();
+    this.customConfig = { ...decoded };
+    this.saveCustomConfig();
+    this.platform.playSound('victory');
+    this.startChallengeGame(decoded, '挑战码擂台', upper, false);
+    this.showToast(`已载入挑战：${upper}`);
+    return true;
+  }
+
+  public resetRunState(): void {
+    this.score = 0;
+    this.combo = 0;
+    this.maxCombo = 0;
+    this.perfectCount = 0;
+    this.totalDrops = 0;
+    this.streakNoticeTimer = 0;
+    this.honeyRushActive = false;
+    this.shieldBoostTimer = 0;
+    this.honeyBoostDrops = 0;
+    this.glazeBoostRemaining = 0;
+    this.boosterGlazeRing = null;
+    this.magnetDropsRemaining = 0;
+    this.runBoosters = this.activeStage
+      ? { shield: 0, honey: 0, glaze: 0, magnet: 0 }
+      : {
+          shield: this.boosters.shield > 0 ? 1 : 0,
+          honey: this.boosters.honey > 0 ? 1 : 0,
+          glaze: this.boosters.glaze > 0 ? 1 : 0,
+          magnet: this.boosters.magnet > 0 ? 1 : 0,
+        };
+    this.revivedThisRun = false;
+    this.doubleClaimedThisRun = false;
+    this.lastRecordedEntryId = null;
+    this.stabilizeTimer = 0;
+    this.lastClearedStars = 0;
+    this.stack = [];
+    this.particles = [];
+    this.rings = [];
+    this.floatingTexts = [];
+    this.starbursts = [];
+    this.glazeRing = null;
+    this.dropsSinceGlaze = 0;
+    this.fallingPizza.active = false;
+    this.fallingPizza.missed = false;
+    this.swingPhase = 0;
+    this.swingX = WORLD_CENTER_X;
+    this.swingAngle = 0;
+    this.nextFlavorIndex = 0;
+    this.spawnCooldown = 0;
+    this.dropBufferTimer = 0;
+    this.currentWind = 0;
+    this.platterOffsetX = 0;
+    this.platterPhase = 0;
+    this.lastWindDirSign = 0;
+    this.towerAngle = 0;
+    this.towerAngularVel = 0;
+    this.centerOfMass = 0;
+    this.wobbleDanger = 0;
+    this.isCollapsing = false;
+    this.collapseTimer = 0;
+    this.cameraY = 0;
+    this.targetCameraY = 0;
+    this.hitstopTimer = 0;
+    this.shakeTime = 0;
+    this.shakeMagnitude = 0;
+    this.lastEndlessPhaseIdx = 0;
+    this.stage1IdleTimer = 0;
+    this.stageGuideBanner = null;
+    this.stage1ShownTips.clear();
+  }
+
+  public triggerDrop(): void {
+    if (this.state !== 'PLAYING' || this.isCollapsing || this.adModal?.active || this.isAdBusy) return;
+    if (this.fallingPizza.active || this.spawnCooldown > 0) {
+      this.dropBufferTimer = 0.14;
+      return;
+    }
+    this.executeDrop();
+  }
+
+  private executeDrop(): void {
+    this.dropBufferTimer = 0;
+    this.stage1IdleTimer = 0;
+    if (this.stageGuideBanner?.title === '操作提示 · 轻触屏幕投放') {
+      this.stageGuideBanner = null;
+    }
+    const flavor = PIZZA_FLAVORS[this.nextFlavorIndex];
+    const initWindDrift = this.currentWind * (1 - flavor.windResist) * 0.15;
+    this.fallingPizza = {
+      active: true,
+      flavorIndex: this.nextFlavorIndex,
+      x: this.swingX,
+      y: this.swingY,
+      vy: 210 * this.getEffectiveGravity(),
+      vx: Math.cos(this.swingPhase) * 16 + initWindDrift,
+      rotation: this.swingAngle * 0.6,
+      vRot: 0,
+      missed: false,
+    };
+
+    this.totalDrops += 1;
+    this.platform.playSound('drop');
+  }
+
+  public togglePause(): void {
+    if (this.state === 'PLAYING' && !this.isCollapsing) {
+      this.state = 'PAUSED';
+      this.platform.playSound('click');
+    } else if (this.state === 'PAUSED') {
+      this.state = 'PLAYING';
+      this.platform.playSound('click');
+    }
+  }
+
+  public pauseOnBlur(): void {
+    if (this.state === 'PLAYING' && !this.isCollapsing) {
+      this.state = 'PAUSED';
+    }
+  }
+
+  public update(rawDt: number): void {
+    const dt = Math.min(rawDt, 0.05);
+    this.elapsedTime += dt;
+
+    if (this.toastTimer > 0) {
+      this.toastTimer = Math.max(0, this.toastTimer - dt);
+    }
+    if (this.streakNoticeTimer > 0) {
+      this.streakNoticeTimer = Math.max(0, this.streakNoticeTimer - dt);
+    }
+
+    if (this.adModal && this.adModal.active) {
+      this.adModal.timer = Math.max(0, this.adModal.timer - dt);
+      if (this.adModal.timer <= 0) {
+        const cb = this.adModal.onComplete;
+        this.adModal = null;
+        cb?.(true);
+      }
+      return;
+    }
+
+    if (this.state !== 'PAUSED' && this.state !== 'HOW_TO_PLAY' && this.state !== 'SUPPLY') {
+      this.updateParticles(dt);
+      this.updateRings(dt);
+      this.updateFloatingTexts(dt);
+      this.updateStarbursts(dt);
+    }
+
+    if (this.shakeTime > 0) {
+      this.shakeTime = Math.max(0, this.shakeTime - dt);
+    }
+
+    if (this.state === 'TITLE' || this.state === 'STAGE_SELECT' || this.state === 'CATALOG') {
+      this.swingPhase += dt * 1.6;
+      this.swingX = WORLD_CENTER_X + Math.sin(this.swingPhase) * 48;
+      this.swingY = this.state === 'TITLE' ? 426 + Math.sin(this.elapsedTime * 2.5) * 6 : SWING_SCREEN_Y;
+      this.swingAngle = -Math.cos(this.swingPhase) * 0.06;
+      return;
+    }
+
+    if (this.state !== 'PLAYING') return;
+
+    if (this.stageGuideBanner && this.stageGuideBanner.timer > 0) {
+      this.stageGuideBanner.timer = Math.max(0, this.stageGuideBanner.timer - dt);
+      if (this.stageGuideBanner.timer <= 0) {
+        this.stageGuideBanner = null;
+      }
+    }
+
+    if (this.hitstopTimer > 0) {
+      this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
+      return;
+    }
+
+    if (this.stabilizeTimer > 0) {
+      this.stabilizeTimer = Math.max(0, this.stabilizeTimer - dt);
+    }
+    if (this.shieldBoostTimer > 0) {
+      this.shieldBoostTimer = Math.max(0, this.shieldBoostTimer - dt);
+    }
+    if (
+      (this.stabilizeTimer > 0 || this.shieldBoostTimer > 0) &&
+      !this.reducedMotion &&
+      Math.random() < 0.28 &&
+      this.stack.length > 0
+    ) {
+      const topItem = this.stack[this.stack.length - 1];
+      const sy = topItem.localY + this.cameraY + Math.random() * 44;
+      const sx =
+        WORLD_CENTER_X +
+        this.platterOffsetX +
+        (Math.random() > 0.5 ? 1 : -1) * (54 + Math.random() * 14);
+      this.particles.push({
+        x: sx,
+        y: sy,
+        vx: (Math.random() - 0.5) * 14,
+        vy: -36 - Math.random() * 28,
+        size: 3.2,
+        color: Math.random() > 0.4 ? '#67E8F9' : '#FDE047',
+        life: 0.55,
+        maxLife: 0.55,
+        gravity: -15,
+        shape: 'star',
+        rot: Math.random() * Math.PI,
+        vRot: 3,
+      });
+    }
+
+    this.cameraY += (this.targetCameraY - this.cameraY) * (1 - Math.exp(-6.5 * dt));
+
+    // 更新每块披萨的局部弹性挤压 & 局部倾角摇晃
+    for (const item of this.stack) {
+      if (item.squash !== 0 || item.squashVel !== 0) {
+        const springF = -180 * item.squash - 14 * item.squashVel;
+        item.squashVel += springF * dt;
+        item.squash += item.squashVel * dt;
+        if (Math.abs(item.squash) < 0.002 && Math.abs(item.squashVel) < 0.01) {
+          item.squash = 0;
+          item.squashVel = 0;
+        }
+      }
+      if (
+        item.localTilt !== item.targetTilt ||
+        Math.abs(item.localTiltVel) > 0.001
+      ) {
+        const tiltForce = (item.targetTilt - item.localTilt) * 85 - item.localTiltVel * 6.5;
+        item.localTiltVel += tiltForce * dt;
+        item.localTilt += item.localTiltVel * dt;
+      }
+    }
+
+    if (this.isCollapsing) {
+      this.updateCollapse(dt);
+      return;
+    }
+
+    this.updateEnvironmentModifiers(dt);
+    this.updateGlazeRing(dt);
+    this.updateBoosterGlazeRing(dt);
+
+    const heightRamp = 1 + Math.min(0.42, this.stack.length * 0.016);
+    this.swingPhase += dt * this.activeConfig.wobbleSpeed * heightRamp;
+    this.swingX = WORLD_CENTER_X + Math.sin(this.swingPhase) * this.activeConfig.wobbleRange;
+    this.swingY = SWING_SCREEN_Y;
+    this.swingAngle = Math.cos(this.swingPhase) * 0.095;
+
+    if (this.spawnCooldown > 0) {
+      this.spawnCooldown = Math.max(0, this.spawnCooldown - dt);
+    }
+    if (this.dropBufferTimer > 0) {
+      this.dropBufferTimer = Math.max(0, this.dropBufferTimer - dt);
+      if (!this.fallingPizza.active && this.spawnCooldown <= 0) {
+        this.executeDrop();
+      }
+    }
+
+    // 第 1 关「新手试营业」闲置 3 秒操作引导与高塔倾斜提醒
+    if (this.activeStage?.id === 1) {
+      if (!this.fallingPizza.active && this.spawnCooldown <= 0) {
+        this.stage1IdleTimer += dt;
+        if (this.stage1IdleTimer >= 3.0) {
+          this.stageGuideBanner = {
+            title: '操作提示 · 轻触屏幕投放',
+            detail: '趁披萨摆动到白色光圈正上方时，轻触屏幕任意处即可掉落！',
+            accent: '#FB923C',
+            timer: 1.5,
+          };
+        }
+      } else {
+        this.stage1IdleTimer = 0;
+      }
+
+      if (this.wobbleDanger > 0.65 && this.stabilizeTimer <= 0) {
+        this.triggerStage1Tip(
+          'tilt_warn',
+          '⚠️ 塔身倾斜警告',
+          '向反方向或中心稳稳落盘，即可拉回倾斜高塔！',
+          '#FCA5A5',
+          4.2,
+        );
+      }
+    }
+
+    this.updateTowerBalance(dt);
+
+    if (this.fallingPizza.active) {
+      this.updateFallingPizza(dt);
+    }
+  }
+
+  private updateEnvironmentModifiers(dt: number): void {
+    const endless = this.getEndlessPhase();
+    const windMax = this.getActiveWindMax();
+    const windPeriod = this.activeStage
+      ? this.activeStage.windPeriod
+      : endless?.windPeriod ?? (windMax >= 80 ? 3.8 : 4.8);
+    const platterMoveAmp = this.getActivePlatterMoveAmp();
+    const platterMoveSpeed = this.activeStage
+      ? this.activeStage.platterMoveSpeed
+      : endless?.platterMoveSpeed ?? (platterMoveAmp > 0 ? 1.55 + platterMoveAmp * 0.025 : 0);
+
+    if (windMax > 0) {
+      const wave = Math.sin((this.elapsedTime * Math.PI * 2) / windPeriod);
+      this.currentWind = wave * windMax;
+      const sign = Math.abs(this.currentWind) > 25 ? (this.currentWind > 0 ? 1 : -1) : 0;
+      if (sign !== 0 && sign !== this.lastWindDirSign) {
+        this.lastWindDirSign = sign;
+        this.platform.playSound('wind');
+      }
+      if (Math.abs(this.currentWind) > 18 && Math.random() < 0.35) {
+        this.particles.push({
+          x: this.currentWind > 0 ? -10 : LOGICAL_WIDTH + 10,
+          y: 120 + Math.random() * 380,
+          vx: this.currentWind * 2.1,
+          vy: 15 + Math.random() * 25,
+          size: 2.5 + Math.random() * 2.5,
+          color: 'rgba(254, 243, 199, 0.75)',
+          life: 1.1,
+          maxLife: 1.1,
+          gravity: 0,
+          shape: 'circle',
+          rot: 0,
+          vRot: 0,
+        });
+      }
+    } else {
+      this.currentWind = 0;
+    }
+
+    if (platterMoveAmp > 0) {
+      this.platterPhase += dt * platterMoveSpeed;
+      this.platterOffsetX = Math.sin(this.platterPhase) * platterMoveAmp;
+    } else {
+      this.platterOffsetX *= Math.exp(-6 * dt);
+      if (Math.abs(this.platterOffsetX) < 0.2) {
+        this.platterOffsetX = 0;
+      }
+    }
+  }
+
+  private createGlazeRingInstance(life = 3.8, yOffset = 0): GlazeRing {
+    const topIndex = this.stack.length;
+    const topScreenY = PLATTER_WORLD_Y - topIndex * STACK_STEP_Y + this.cameraY;
+    const midY = Math.max(SWING_SCREEN_Y + 76, Math.min(topScreenY - 70, SWING_SCREEN_Y + 128 + yOffset));
+    const topOffset = topIndex > 0 ? this.stack[topIndex - 1].localOffset : 0;
+    const baseX = WORLD_CENTER_X + this.platterOffsetX + topOffset * 0.5;
+    const clampedX = Math.max(85, Math.min(LOGICAL_WIDTH - 85, baseX + (Math.random() - 0.5) * 42));
+    return {
+      active: true,
+      x: clampedX,
+      y: midY,
+      radius: 58,
+      minRadius: 22,
+      maxRadius: 58,
+      life,
+      maxLife: life,
+    };
+  }
+
+  private spawnActiveGlazeRing(life = 3.8): void {
+    this.glazeRing = this.createGlazeRingInstance(life, 0);
+  }
+
+  private spawnBoosterGlazeRing(life = 4.6): void {
+    const offset = this.glazeRing?.active ? -32 : 0;
+    this.boosterGlazeRing = this.createGlazeRingInstance(life, offset);
+  }
+
+  private spawnGlazeRingIfNeeded(): void {
+    if (this.stack.length < 1) return;
+
+    // 1. 道具糖霜环队列：独立触发与计数，不改动自然糖霜环状态
+    if (this.glazeBoostRemaining > 0) {
+      this.glazeBoostRemaining -= 1;
+      this.spawnBoosterGlazeRing(4.5);
+    }
+
+    // 2. 局内自然随机糖霜环：独立计数，不触发下方道具变量
+    if (this.glazeRing?.active) return;
+    this.dropsSinceGlaze += 1;
+    // 至少间隔 3 块以上才可能出现糖霜环，避免连续多次触发
+    if (this.dropsSinceGlaze < 4) return;
+    if (Math.random() < 0.34 || this.dropsSinceGlaze >= 7) {
+      this.dropsSinceGlaze = 0;
+      this.spawnActiveGlazeRing(3.8);
+      this.triggerStage1Tip(
+        'glaze_spawn',
+        '◎ 触发「金色糖霜环」！',
+        '控制披萨穿过收缩金环，可获 +75~+150 快速奖励分！',
+        '#FEF08A',
+        4.6,
+      );
+    }
+  }
+
+  private updateGlazeRing(dt: number): void {
+    if (!this.glazeRing || !this.glazeRing.active) return;
+    const gr = this.glazeRing;
+    gr.life -= dt;
+    if (gr.life <= 0) {
+      gr.active = false;
+      this.glazeRing = null;
+      this.dropsSinceGlaze = 0;
+      return;
+    }
+    const elapsedRatio = 1 - gr.life / gr.maxLife;
+    gr.radius = gr.maxRadius - (gr.maxRadius - gr.minRadius) * elapsedRatio;
+  }
+
+  private updateBoosterGlazeRing(dt: number): void {
+    if (!this.boosterGlazeRing || !this.boosterGlazeRing.active) return;
+    const gr = this.boosterGlazeRing;
+    gr.life -= dt;
+    if (gr.life <= 0) {
+      gr.active = false;
+      this.boosterGlazeRing = null;
+      return;
+    }
+    const elapsedRatio = 1 - gr.life / gr.maxLife;
+    gr.radius = gr.maxRadius - (gr.maxRadius - gr.minRadius) * elapsedRatio;
+  }
+
+  private updateTowerBalance(dt: number): void {
+    if (this.stack.length === 0) {
+      this.towerAngle *= Math.exp(-8 * dt);
+      this.wobbleDanger = 0;
+      return;
+    }
+
+    let weightedSum = 0;
+    let totalWeight = 0;
+    for (let i = 0; i < this.stack.length; i++) {
+      const p = this.stack[i];
+      const heightFactor = 1 + i * 0.14;
+      const w = p.mass * heightFactor;
+      weightedSum += p.localOffset * w;
+      totalWeight += w;
+    }
+    this.centerOfMass = totalWeight > 0 ? weightedSum / totalWeight : 0;
+
+    const isStabilized = this.stabilizeTimer > 0 || this.shieldBoostTimer > 0;
+    const stabilityMod = 0.72 + 0.28 * this.getEffectiveFriction();
+    // 显著增强塔身受风力矩，让高塔在强阵风中有真实摆动感，同时稳塔护盾可大幅抑制
+    const windTorque = this.currentWind * 0.00062 * Math.min(1.8, 0.6 + this.stack.length * 0.09);
+    const stabilizeFactor = isStabilized ? 0.24 : 1.0;
+    const targetAngle = ((this.centerOfMass * 0.0032) / stabilityMod + windTorque) * stabilizeFactor;
+    const breathAmp = Math.min(0.03, 0.004 + this.stack.length * 0.0014) * stabilizeFactor;
+    const dynamicTarget = targetAngle + Math.sin(this.elapsedTime * 2.5) * breathAmp;
+
+    const stiffness = isStabilized ? 28 : 18;
+    const damping = isStabilized ? 7.2 : 3.8;
+    const accel = (dynamicTarget - this.towerAngle) * stiffness - this.towerAngularVel * damping;
+    this.towerAngularVel += accel * dt;
+    this.towerAngle += this.towerAngularVel * dt;
+
+    if (isStabilized) {
+      this.towerAngle *= Math.exp(-1.6 * dt);
+      this.towerAngularVel *= Math.exp(-2.8 * dt);
+    }
+
+    this.wobbleDanger = Math.min(1, Math.abs(this.towerAngle) / CRITICAL_TILT_RAD);
+
+    if (this.wobbleDanger > 0.72 && !isStabilized) {
+      this.wobbleSoundCooldown -= dt;
+      if (this.wobbleSoundCooldown <= 0) {
+        this.platform.playSound('wobble');
+        this.wobbleSoundCooldown = 1.4;
+      }
+    }
+
+    if (Math.abs(this.towerAngle) >= CRITICAL_TILT_RAD) {
+      this.triggerTowerCollapse(this.towerAngle >= 0 ? 1 : -1);
+    }
+  }
+
+  private updateFallingPizza(dt: number): void {
+    const fp = this.fallingPizza;
+    const flavor = PIZZA_FLAVORS[fp.flavorIndex];
+    const gravityAccel = 1650 * this.getEffectiveGravity();
+    const effectiveWind = this.currentWind * (1 - flavor.windResist);
+
+    const prevY = fp.y;
+    fp.vy += gravityAccel * dt;
+    // 强化下落风力偏移（2.8倍加速度），需要看风向标提前逆风微调落点
+    fp.vx += effectiveWind * 2.8 * dt;
+    fp.vRot += effectiveWind * 0.008 * dt;
+    fp.y += fp.vy * dt;
+    fp.x += fp.vx * dt;
+    fp.rotation += fp.vRot * dt;
+
+    // 空中糖霜环检测（自然随机环与道具环分开独立判定，不互相影响）
+    const checkGlazePass = (gr: GlazeRing | null, isBooster: boolean): boolean => {
+      if (!gr || !gr.active) return false;
+      if (prevY <= gr.y + 8 && fp.y >= gr.y - 6) {
+        const hitDist = Math.abs(fp.x - gr.x);
+        if (hitDist <= gr.radius + 16) {
+          const shrinkRatio = Math.max(
+            0,
+            Math.min(1, 1 - (gr.radius - gr.minRadius) / Math.max(1, gr.maxRadius - gr.minRadius)),
+          );
+          const rawBonus = Math.round(75 + shrinkRatio * 75);
+          const glazeBonus = this.honeyRushActive ? rawBonus * 2 : rawBonus;
+          this.score += glazeBonus;
+          if (this.score > this.bestScore) this.bestScore = this.score;
+
+          gr.active = false;
+          fp.vy += 150; // 快速穿环冲刺下坠感
+
+          this.platform.playSound('glaze');
+          this.spawnRing(gr.x, gr.y, 76, '#FEF08A', 4);
+          this.spawnBurst(gr.x, gr.y, '#FFFBEB', 16, 'star');
+          this.addFloatingText(
+            gr.x,
+            gr.y - 16,
+            `+${glazeBonus} 糖霜环!`,
+            isBooster
+              ? '道具糖霜环加速!'
+              : this.honeyRushActive
+                ? '糖霜环双倍暴击!'
+                : '完美穿环加速!',
+            '#FEF08A',
+            1.1,
+          );
+          this.triggerStage1Tip(
+            'glaze_hit',
+            '⚡ 成功穿过糖霜环！',
+            '金环缩得越小奖励越高，最高可达 +150 分！',
+            '#34D399',
+            4.5,
+          );
+          return true;
+        }
+      }
+      return false;
+    };
+
+    if (!fp.missed) {
+      if (checkGlazePass(this.glazeRing, false)) {
+        this.glazeRing = null;
+        this.dropsSinceGlaze = 0;
+      }
+      if (checkGlazePass(this.boosterGlazeRing, true)) {
+        this.boosterGlazeRing = null;
+      }
+    }
+
+    const topIndex = this.stack.length;
+    const targetWorldY = PLATTER_WORLD_Y - topIndex * STACK_STEP_Y;
+    const targetScreenY = targetWorldY + this.cameraY;
+
+    const prevPivotDist = topIndex * STACK_STEP_Y;
+    const prevLocalOffset = topIndex > 0 ? this.stack[topIndex - 1].localOffset : 0;
+    const targetCenterX =
+      WORLD_CENTER_X +
+      this.platterOffsetX +
+      prevLocalOffset * Math.cos(this.towerAngle) +
+      prevPivotDist * Math.sin(this.towerAngle);
+
+    // 精准磁吸道具生效中：轻微向塔顶中心聚拢
+    if (!fp.missed && this.magnetDropsRemaining > 0) {
+      const pull = Math.max(-150, Math.min(150, (targetCenterX - fp.x) * 4.2));
+      fp.x += pull * dt;
+    }
+
+    if (!fp.missed && fp.y >= targetScreenY) {
+      const deltaX = fp.x - targetCenterX;
+      const absDelta = Math.abs(deltaX);
+
+      const baseCatchRadius = topIndex === 0 ? 64 : 52;
+      const magnetMult = this.magnetDropsRemaining > 0 ? 1.35 : 1.0;
+      const catchRadius =
+        baseCatchRadius *
+        (0.68 + 0.32 * this.getEffectiveFriction()) *
+        (1 + flavor.catchBonus) *
+        magnetMult;
+
+      if (absDelta <= catchRadius) {
+        this.handlePizzaLanding(deltaX, prevLocalOffset, targetWorldY);
+      } else if (absDelta <= catchRadius + 34 && topIndex > 0) {
+        // 擦边碰撞！撞歪顶层披萨并翻滚弹飞，随后连同全塔一同砸翻散落
+        fp.missed = true;
+        const dir = deltaX >= 0 ? 1 : -1;
+        fp.vy = -125 - 60 * this.activeConfig.bounciness;
+        fp.vx = dir * (145 + absDelta * 1.1);
+        fp.vRot = dir * 6.5;
+
+        const topPizza = this.stack[topIndex - 1];
+        topPizza.localTiltVel += dir * 3.8;
+        topPizza.targetTilt = Math.max(-0.26, Math.min(0.26, topPizza.targetTilt + dir * 0.14));
+        this.towerAngularVel += dir * 0.45;
+        this.combo = 0;
+        this.honeyRushActive = false;
+
+        this.platform.playSound('collapse');
+        this.triggerShake(0.28, 6.0);
+        this.spawnExplosionShower(fp.x, targetScreenY, 22);
+        this.addFloatingText(fp.x, targetScreenY - 24, '擦边翻车!', '失衡滑出', '#EF4444', 1.15);
+
+        this.triggerTowerCollapse(dir);
+      } else {
+        fp.missed = true;
+        fp.vy = -80 * this.activeConfig.bounciness;
+        fp.vx = (deltaX >= 0 ? 1 : -1) * (135 + absDelta * 1.4);
+        fp.vRot = (deltaX >= 0 ? 1 : -1) * 5.2;
+        this.combo = 0;
+        this.honeyRushActive = false;
+        this.platform.playSound('wobble');
+        this.spawnBurst(fp.x, targetScreenY, '#FCA5A5', 14, 'crumb');
+        this.addFloatingText(fp.x, targetScreenY - 20, '脱手!', '滑出盘外', '#EF4444', 1.15);
+      }
+    }
+
+    if (fp.y > LOGICAL_HEIGHT + 90) {
+      fp.active = false;
+      this.triggerTowerCollapse(fp.vx >= 0 ? 1 : -1);
+    }
+  }
+
+  private handlePizzaLanding(deltaX: number, prevLocalOffset: number, worldY: number): void {
+    const fp = this.fallingPizza;
+    const absDelta = Math.abs(deltaX);
+    const flavor = PIZZA_FLAVORS[fp.flavorIndex];
+
+    // 仅主厨闯关模式下解锁新披萨风味图鉴
+    if (this.activeStage) {
+      this.unlockFlavor(fp.flavorIndex);
+    }
+
+    const effectiveFriction = this.getEffectiveFriction();
+    const isPerfect = absDelta <= 8.5;
+    const isGreat = !isPerfect && absDelta <= 21;
+
+    const stickyMod = flavor.specialEffect === 'sticky_cheese' ? 0.45 : 1.0;
+    const slipFactor = isPerfect ? 0 : (1.5 - effectiveFriction) * 0.14 * stickyMod;
+    const snappedDelta = isPerfect ? deltaX * 0.12 : deltaX * (1 + slipFactor);
+    const newLocalOffset = prevLocalOffset + snappedDelta;
+
+    // 偏心落点产生真实的单块跷起角度与摇晃冲量
+    const overhangTilt = isPerfect ? 0 : Math.max(-0.22, Math.min(0.22, deltaX * 0.0046));
+    const overhangVel = isPerfect ? 0 : deltaX * 0.065;
+
+    const stackedItem: StackedPizza = {
+      id: this.stack.length + 1,
+      flavorIndex: fp.flavorIndex,
+      localOffset: newLocalOffset,
+      localY: worldY,
+      width: flavor.width,
+      mass: flavor.mass,
+      isPerfect,
+      squash: Math.min(0.42, 0.16 + this.activeConfig.bounciness * 0.55),
+      squashVel: -2.3,
+      localTilt: overhangTilt * 0.35,
+      localTiltVel: overhangVel,
+      targetTilt: overhangTilt,
+      fallX: 0,
+      fallY: 0,
+      fallVx: 0,
+      fallVy: 0,
+      fallRot: 0,
+      fallVRot: 0,
+    };
+
+    this.stack.push(stackedItem);
+    fp.active = false;
+    this.spawnCooldown = 0.18;
+
+    let basePoints = 50;
+    const screenY = worldY + this.cameraY;
+    const impactX = WORLD_CENTER_X + this.platterOffsetX + newLocalOffset;
+
+    let specialTag = '';
+    let anchorBonus = 0;
+
+    if (flavor.specialEffect === 'anchor_fifth') {
+      // 每第 5 块锚定披萨：强力扶正倾斜高塔，点亮 4.5s 塔身稳固护盾，并加 +50 (2X Rush 下 +100)
+      this.towerAngle *= 0.18;
+      this.towerAngularVel *= 0.12;
+      for (const item of this.stack) {
+        item.targetTilt *= 0.28;
+        item.localTilt *= 0.4;
+      }
+      this.stabilizeTimer = this.stabilizeDuration;
+      anchorBonus = this.honeyRushActive ? 100 : 50;
+      specialTag = `⚓ 稳固塔身 +${anchorBonus}`;
+      this.platform.playSound('anchor');
+      this.spawnRing(impactX, screenY, 118, '#67E8F9', 4.5);
+      this.spawnBurst(impactX, screenY, '#67E8F9', 16, 'star');
+      this.triggerStage1Tip(
+        'anchor_landed',
+        '⚓ 触发「锚定稳塔」特效！',
+        '第5块锚定披萨已扶正高塔，开启 4.5 秒防倒护盾！',
+        '#67E8F9',
+        4.8,
+      );
+    } else if (flavor.specialEffect === 'sticky_cheese') {
+      this.towerAngle *= 0.72;
+      this.towerAngularVel *= 0.55;
+      stackedItem.targetTilt *= 0.4;
+      specialTag = '特浓黏合稳塔!';
+      this.platform.playSound('special');
+      this.spawnBurst(impactX, screenY, '#FEF08A', 12, 'cheese');
+      this.triggerStage1Tip(
+        'special_sticky',
+        '🧀 触发「特浓芝士」特效！',
+        '芝士黏合减缓滑动并抚平摇晃，更易稳固塔身！',
+        '#FEF08A',
+        4.6,
+      );
+    } else if (flavor.specialEffect === 'heavy_anchor') {
+      specialTag = '双层肉皇压阵!';
+      this.platform.playSound('special');
+      this.triggerStage1Tip(
+        'special_heavy',
+        '🥩 触发「双层肉皇」特效！',
+        '1.45 倍沉稳分量压阵，能有效拉住偏斜高塔！',
+        '#FDBA74',
+        4.6,
+      );
+    } else if (flavor.specialEffect === 'crispy_score') {
+      specialTag = '薄脆 1.8倍 暴击!';
+      this.platform.playSound('special');
+      this.triggerStage1Tip(
+        'special_crispy',
+        '✨ 触发「轻盈薄脆」特效！',
+        '薄脆口感带来 1.8 倍高分暴击，注意风向微操！',
+        '#FDE047',
+        4.6,
+      );
+    }
+
+    // 徽章放在披萨堆左侧或右侧，避免遮挡堆叠视觉（对照图2）
+    const badgeSideX = impactX <= WORLD_CENTER_X + 6 ? Math.max(76, impactX - 108) : Math.min(LOGICAL_WIDTH - 76, impactX + 108);
+
+    if (this.magnetDropsRemaining > 0) {
+      this.magnetDropsRemaining -= 1;
+    }
+
+    const hadHoneyBoost = this.honeyBoostDrops > 0;
+    if (this.honeyBoostDrops > 0) {
+      this.honeyBoostDrops -= 1;
+    }
+    const boosterMult = hadHoneyBoost ? 2 : 1;
+
+    if (isPerfect) {
+      this.combo += 1;
+      this.perfectCount += 1;
+      this.streakNoticeTimer = 2.4;
+      this.honeyRushActive = this.combo >= 3;
+      if (this.combo > this.maxCombo) this.maxCombo = this.combo;
+      const naturalMult = this.honeyRushActive ? 2 : 1;
+      basePoints = 100 * naturalMult * boosterMult;
+
+      this.towerAngle *= 0.54;
+      this.towerAngularVel *= 0.38;
+      this.hitstopTimer = this.reducedMotion ? 0 : 0.042;
+      this.triggerShake(0.16, 4.2);
+
+      this.platform.playSound('perfect', { combo: this.combo });
+      this.spawnBurst(impactX, screenY, '#FDE047', 18, 'star');
+      this.spawnBurst(impactX, screenY, '#FFFBEB', 12, 'cheese');
+      // 加强完美光圈扩散冲击力：双层同心高亮扩散光环
+      this.spawnRing(impactX, screenY, 128, '#FDE047', 5.2);
+      this.spawnRing(impactX, screenY, 92, '#FFFFFF', 3.4);
+
+      const gained = Math.round(basePoints * flavor.scoreMult) + anchorBonus;
+      this.score += gained;
+      const mod = this.combo % 3;
+      const remain = mod === 0 ? 0 : 3 - mod;
+      const streakSub = this.honeyRushActive
+        ? hadHoneyBoost
+          ? '冲刺×道具 4倍暴击!'
+          : '双倍蜂蜜冲刺!'
+        : hadHoneyBoost
+          ? '道具双倍加持!'
+          : `再连击${remain}次双倍`;
+
+      this.spawnStarburst(
+        badgeSideX,
+        Math.max(150, Math.min(500, screenY - 10)),
+        `+${gained}`,
+        '完美!',
+        specialTag || streakSub,
+        '#F59E0B',
+        true,
+      );
+
+      if (this.stack.length === 1) {
+        this.triggerStage1Tip(
+          'first_perfect',
+          '🎯 完美居中落盘！',
+          '连续 3 次完美即可激活「双倍蜂蜜冲刺」得分 ×2！',
+          '#FDE047',
+          4.4,
+        );
+      } else if (this.combo === 2) {
+        this.triggerStage1Tip(
+          'combo_2',
+          '🔥 再连击 1 次触发双倍！',
+          '下块继续稳稳居中，即可激活「双倍蜂蜜冲刺」！',
+          '#FDE047',
+          4.2,
+        );
+      } else if (this.honeyRushActive) {
+        this.triggerStage1Tip(
+          'honey_rush',
+          '🍯 触发「双倍蜂蜜冲刺」！',
+          '3连完美达成！期间所有落盘与机制加分全部 ×2！',
+          '#FACC15',
+          4.6,
+        );
+      }
+    } else if (isGreat) {
+      this.combo = 0;
+      this.honeyRushActive = false;
+      basePoints = 75 * boosterMult;
+      this.towerAngularVel += deltaX * 0.014;
+      this.triggerShake(0.1, 2.5);
+      this.platform.playSound('great');
+      this.spawnBurst(impactX, screenY, '#FEF08A', 10, 'circle');
+      this.spawnRing(impactX, screenY, 72, '#FDE68A', 2.8);
+
+      const gained = Math.round(basePoints * flavor.scoreMult) + anchorBonus;
+      this.score += gained;
+      this.spawnStarburst(
+        badgeSideX,
+        Math.max(150, Math.min(500, screenY - 10)),
+        `+${gained}`,
+        '很棒!',
+        specialTag || (hadHoneyBoost ? '道具双倍加持' : '稳稳落盘'),
+        '#10B981',
+        false,
+      );
+
+      if (this.stack.length === 1) {
+        this.triggerStage1Tip(
+          'first_offset',
+          '👍 稳稳落盘！',
+          '尽量贴近中心白色光圈，可触发高分「完美」连击！',
+          '#6EE7B7',
+          4.4,
+        );
+      }
+    } else {
+      this.combo = 0;
+      this.honeyRushActive = false;
+      basePoints = 50 * boosterMult;
+      const torquePush = deltaX * (0.026 / Math.max(0.5, effectiveFriction));
+      this.towerAngularVel += torquePush;
+      this.triggerShake(0.12, 3.2);
+      this.platform.playSound('land');
+      this.spawnBurst(impactX, screenY, '#FDBA74', 10, 'crumb');
+
+      const gained = Math.round(basePoints * flavor.scoreMult) + anchorBonus;
+      this.score += gained;
+      this.spawnStarburst(
+        badgeSideX,
+        Math.max(150, Math.min(500, screenY - 10)),
+        `+${gained}`,
+        anchorBonus > 0 ? '稳塔!' : '不错!',
+        specialTag || (hadHoneyBoost ? '道具双倍加持' : '偏心微晃'),
+        anchorBonus > 0 ? '#06B6D4' : '#D97706',
+        false,
+      );
+
+      if (this.stack.length === 1) {
+        this.triggerStage1Tip(
+          'first_offset',
+          '⚖️ 偏心落盘提醒',
+          '披萨偏离中心会让塔身晃动，下一块尽量落回中央白圈！',
+          '#FDBA74',
+          4.4,
+        );
+      }
+    }
+
+    this.honeyRushActive = this.combo >= 3;
+
+    if (this.score > this.bestScore) {
+      this.bestScore = this.score;
+    }
+    if (this.stack.length > this.bestHeight) {
+      this.bestHeight = this.stack.length;
+    }
+
+    if (this.isTestingLabChallenge && this.stack.length >= 5) {
+      const code = this.encodeChallengeCode(this.activeConfig);
+      if (this.labVerifiedCode !== code) {
+        this.labVerifiedCode = code;
+        this.showToast(`试玩达标！已验证挑战码 ${code}`, 2.6);
+      }
+    }
+
+    if (this.activeStage && this.stack.length >= this.activeStage.targetHeight) {
+      this.completeStageClear(this.activeStage);
+      return;
+    }
+
+    // 无尽模式机制阶段轮换提示
+    const endlessPhase = this.getEndlessPhase();
+    if (endlessPhase && endlessPhase.phaseIndex !== this.lastEndlessPhaseIdx) {
+      this.lastEndlessPhaseIdx = endlessPhase.phaseIndex;
+      this.platform.playSound(endlessPhase.windMax > 0 ? 'wind' : 'special');
+      this.showToast(`新机制：${endlessPhase.title}（${endlessPhase.badgeText}）`, 2.4);
+    }
+
+    this.targetCameraY = Math.max(0, (this.stack.length - 4) * STACK_STEP_Y);
+    this.nextFlavorIndex = this.pickNextFlavor();
+    if (this.nextFlavorIndex === ANCHOR_FLAVOR_INDEX) {
+      this.triggerStage1Tip(
+        'anchor_incoming',
+        '⚓ 第 5 块「锚定披萨」登场！',
+        '接住它能扶正倾斜的高塔并开启防倒护盾！',
+        '#67E8F9',
+        4.6,
+      );
+    }
+    this.spawnGlazeRingIfNeeded();
+  }
+
+  private pickNextFlavor(): number {
+    // 每第 5 块披萨必出锚定披萨（堆叠 4, 9, 14... 后将要投下的第 5, 10, 15... 块）
+    if ((this.stack.length + 1) % 5 === 0) {
+      return ANCHOR_FLAVOR_INDEX;
+    }
+
+    if (this.activeStage) {
+      const stageId = this.activeStage.id;
+      // 优先确保当前关卡对应区间已开放、但尚未解锁图鉴的风味披萨能稳定出现
+      if (this.stack.length >= 1) {
+        const pendingUnlock = PIZZA_FLAVORS.map((f, idx) => ({ f, idx })).filter(
+          ({ f, idx }) => idx !== ANCHOR_FLAVOR_INDEX && f.unlockStage <= stageId && !this.unlockedFlavors[idx],
+        );
+        if (pendingUnlock.length > 0 && (this.stack.length === 1 || Math.random() < 0.72)) {
+          pendingUnlock.sort((a, b) => b.f.unlockStage - a.f.unlockStage);
+          return pendingUnlock[0].idx;
+        }
+      }
+
+      if (this.combo >= 3 && stageId >= PIZZA_FLAVORS[5].unlockStage) {
+        return 5;
+      }
+
+      const specialPool = [5, 6, 7, 8, 10, 11, 12, 13, 14].filter(
+        (idx) => PIZZA_FLAVORS[idx].unlockStage <= stageId,
+      );
+      if (
+        specialPool.length > 0 &&
+        this.stack.length >= 2 &&
+        Math.random() < this.activeStage.specialRatio
+      ) {
+        return specialPool[Math.floor(Math.random() * specialPool.length)];
+      }
+
+      const basePool = [0, 1, 2, 3, 4].filter(
+        (idx) => PIZZA_FLAVORS[idx].unlockStage <= stageId,
+      );
+      if (basePool.length > 0) {
+        return basePool[(this.stack.length + Math.floor(Math.random() * basePool.length)) % basePool.length];
+      }
+      return 0;
+    }
+
+    if (this.combo >= 3) {
+      return 5;
+    }
+    if (this.stack.length >= 2 && Math.random() < 0.32) {
+      const pool = [6, 7, 8];
+      if (this.stack.length >= 4) pool.push(10);
+      if (this.stack.length >= 7) pool.push(11);
+      if (this.stack.length >= 10) pool.push(12);
+      if (this.stack.length >= 13) pool.push(13);
+      if (this.stack.length >= 16) pool.push(14);
+      return pool[Math.floor(Math.random() * pool.length)];
+    }
+    return (this.stack.length + Math.floor(Math.random() * 2)) % 5;
+  }
+
+  private completeStageClear(stage: StageDefinition): void {
+    let stars = 1;
+    if (this.score >= stage.threeStarScore) stars = 3;
+    else if (this.score >= stage.twoStarScore) stars = 2;
+    this.lastClearedStars = stars;
+
+    const prev = this.stageProgress[stage.id] ?? {
+      unlocked: true,
+      stars: 0,
+      bestScore: 0,
+      bestHeight: 0,
+    };
+    this.stageProgress[stage.id] = {
+      unlocked: true,
+      stars: Math.max(prev.stars, stars),
+      bestScore: Math.max(prev.bestScore, this.score),
+      bestHeight: Math.max(prev.bestHeight, this.stack.length),
+    };
+
+    const nextStage = CAMPAIGN_STAGES.find((s) => s.id === stage.id + 1);
+    if (nextStage) {
+      const nextPrev = this.stageProgress[nextStage.id] ?? {
+        unlocked: false,
+        stars: 0,
+        bestScore: 0,
+        bestHeight: 0,
+      };
+      this.stageProgress[nextStage.id] = { ...nextPrev, unlocked: true };
+    }
+    this.saveStageProgress();
+    this.recordLeaderboardEntry();
+
+    this.platform.playSound('stageClear');
+    this.spawnBurst(WORLD_CENTER_X, 260, '#FDE047', 28, 'star');
+    this.spawnRing(WORLD_CENTER_X, 260, 140, '#34D399', 4);
+    this.state = 'ROUND_SUMMARY';
+    this.completedRunsCount += 1;
+  }
+
+  private triggerTowerCollapse(dir: number): void {
+    if (this.isCollapsing) return;
+    this.isCollapsing = true;
+    // 延长整体砸翻效果时长，让全部披萨充分弹跳散落后再出现结算界面
+    this.collapseTimer = this.stack.length === 0 ? 0.95 : 1.75;
+    this.stabilizeTimer = 0;
+    this.shieldBoostTimer = 0;
+    this.glazeRing = null;
+    this.boosterGlazeRing = null;
+    this.platform.playSound('collapse');
+    this.triggerShake(0.4, 8.5);
+
+    // 若最后一块仍在空中下落/弹飞，给它赋予连贯的倾覆运动而不是悬停在空中
+    if (this.fallingPizza.active) {
+      const fp = this.fallingPizza;
+      if (Math.abs(fp.vx) < 40) fp.vx = dir * (95 + Math.random() * 65);
+      if (fp.vy > 0 && fp.vy < 140) fp.vy = 140;
+      if (Math.abs(fp.vRot) < 2) fp.vRot = dir * (4.2 + Math.random() * 2.5);
+    }
+
+    for (let i = 0; i < this.stack.length; i++) {
+      const item = this.stack[i];
+      const dist = i * STACK_STEP_Y;
+      const sx =
+        WORLD_CENTER_X +
+        this.platterOffsetX +
+        item.localOffset * Math.cos(this.towerAngle) +
+        dist * Math.sin(this.towerAngle);
+      const sy = item.localY + this.cameraY;
+
+      item.fallX = sx;
+      item.fallY = sy;
+      const spread = (i + 1) / Math.max(1, this.stack.length);
+      item.fallVx = dir * (70 + spread * 160) + (Math.random() - 0.5) * 110;
+      item.fallVy = -95 - spread * 90 - Math.random() * 110;
+      item.fallRot = this.towerAngle + item.localTilt;
+      item.fallVRot = dir * (3.2 + Math.random() * 5.2);
+      item.bounced = false;
+
+      this.spawnExplosionShower(sx, sy, 12);
+    }
+  }
+
+  private updateCollapse(dt: number): void {
+    this.collapseTimer -= dt;
+    const tableBounceY = PLATTER_WORLD_Y + 24 + this.cameraY;
+
+    // 同步继续积分最后一块正在下落/翻滚的披萨，彻底解决悬空定格问题
+    if (this.fallingPizza.active) {
+      const fp = this.fallingPizza;
+      fp.vy += 1200 * dt;
+      fp.x += fp.vx * dt;
+      fp.y += fp.vy * dt;
+      fp.rotation += fp.vRot * dt;
+      if (fp.y > LOGICAL_HEIGHT + 130) {
+        fp.active = false;
+      }
+    }
+
+    for (const item of this.stack) {
+      item.fallVy += 1050 * dt;
+      item.fallX += item.fallVx * dt;
+      item.fallY += item.fallVy * dt;
+      item.fallRot += item.fallVRot * dt;
+
+      // 撞击桌面时产生一次清脆的砸桌反弹再飞出画面，延长层次感
+      if (!item.bounced && item.fallVy > 0 && item.fallY >= tableBounceY) {
+        item.bounced = true;
+        item.fallY = tableBounceY;
+        item.fallVy = -item.fallVy * 0.28;
+        item.fallVx *= 0.85;
+        item.fallVRot *= 1.15;
+      }
+    }
+
+    if (this.collapseTimer <= 0) {
+      this.fallingPizza.active = false;
+      this.finishGameOver();
+    }
+  }
+
+  private recordLeaderboardEntry(): void {
+    if (this.stack.length <= 0 && this.score <= 0) return;
+
+    const accuracyPct =
+      this.stack.length > 0 ? Math.round((this.perfectCount / this.stack.length) * 100) || 0 : 0;
+    const entryId = `${this.platform.now()}_${Math.floor(Math.random() * 1000)}`;
+    const entry: LeaderboardEntry = {
+      id: entryId,
+      modeName: this.activeModeName,
+      challengeCode: this.activeChallengeCode,
+      score: this.score,
+      height: this.stack.length,
+      maxCombo: this.maxCombo,
+      accuracyPct: Math.min(100, Math.max(0, accuracyPct)),
+      timestamp: Date.now(),
+    };
+    this.lastRecordedEntryId = entryId;
+    this.leaderboard.push(entry);
+    this.leaderboard.sort((a, b) => b.score - a.score || b.height - a.height);
+    if (this.leaderboard.length > 60) {
+      this.leaderboard = this.leaderboard.slice(0, 60);
+    }
+    this.recomputeBestScore();
+    this.platform.saveData(STORAGE_RECORDS_KEY, JSON.stringify(this.leaderboard));
+  }
+
+  private finishGameOver(): void {
+    this.isCollapsing = false;
+    this.state = 'GAME_OVER';
+    this.recordLeaderboardEntry();
+    this.completedRunsCount += 1;
+
+    if (this.score >= this.bestScore && this.score > 0) {
+      this.platform.playSound('victory');
+    }
+  }
+
+  public getFilteredLeaderboard(): LeaderboardEntry[] {
+    if (this.leaderboardTab === 'STAGE') {
+      return this.leaderboard.filter((e) => e.challengeCode.startsWith('STAGE-'));
+    }
+    if (this.leaderboardTab === 'CLASSIC') {
+      return this.leaderboard.filter((e) => e.challengeCode === 'CLASSIC');
+    }
+    if (this.leaderboardTab === 'CHALLENGE') {
+      return this.leaderboard.filter(
+        (e) => e.challengeCode !== 'CLASSIC' && !e.challengeCode.startsWith('STAGE-'),
+      );
+    }
+    return this.leaderboard;
+  }
+
+  public getAccuracyPct(): number {
+    if (this.stack.length === 0) return 0;
+    return Math.min(100, Math.round((this.perfectCount / this.stack.length) * 100));
+  }
+
+  private triggerShake(duration: number, magnitude: number): void {
+    if (this.reducedMotion) return;
+    this.shakeTime = Math.max(this.shakeTime, duration);
+    this.shakeMagnitude = Math.max(this.shakeMagnitude, magnitude);
+  }
+
+  private spawnRing(x: number, y: number, maxRadius: number, color: string, lineWidth = 3.5): void {
+    this.rings.push({
+      x,
+      y,
+      radius: 14,
+      maxRadius,
+      color,
+      life: 0.48,
+      maxLife: 0.48,
+      lineWidth,
+    });
+  }
+
+  private spawnStarburst(
+    x: number,
+    y: number,
+    pointsText: string,
+    titleText: string,
+    subText: string,
+    accentColor: string,
+    isPerfect: boolean,
+  ): void {
+    // 保留最新的 2 个侧边星爆提示避免重叠
+    if (this.starbursts.length >= 2) {
+      this.starbursts.shift();
+    }
+    this.starbursts.push({
+      x: Math.max(76, Math.min(LOGICAL_WIDTH - 76, x)),
+      y,
+      pointsText,
+      titleText,
+      subText,
+      accentColor,
+      isPerfect,
+      life: 1.35,
+      maxLife: 1.35,
+    });
+  }
+
+  private spawnExplosionShower(x: number, y: number, count: number): void {
+    if (this.reducedMotion) count = Math.min(5, count);
+    const palette = ['#FFFBEB', '#FDE047', '#FB923C', '#EF4444', '#FDBA74'];
+    for (let i = 0; i < count; i++) {
+      const angle = -Math.PI * 0.9 + Math.random() * Math.PI * 0.8 + (Math.random() - 0.5) * 1.4;
+      const speed = 90 + Math.random() * 210;
+      const isCream = i % 2 === 0;
+      this.particles.push({
+        x: x + (Math.random() - 0.5) * 32,
+        y: y + (Math.random() - 0.5) * 12,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed - 65,
+        size: isCream ? 5 + Math.random() * 5 : 4 + Math.random() * 3.5,
+        color: palette[i % palette.length],
+        life: 0.55 + Math.random() * 0.45,
+        maxLife: 1.0,
+        gravity: 390,
+        shape: isCream ? 'cheese' : 'crumb',
+        rot: Math.random() * Math.PI * 2,
+        vRot: (Math.random() - 0.5) * 12,
+      });
+    }
+  }
+
+  private spawnBurst(
+    x: number,
+    y: number,
+    color: string,
+    count: number,
+    shape: Particle['shape'],
+  ): void {
+    if (this.reducedMotion) count = Math.min(4, count);
+    for (let i = 0; i < count; i++) {
+      const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.5;
+      const speed = 55 + Math.random() * 135;
+      this.particles.push({
+        x,
+        y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed - 45,
+        size: shape === 'star' ? 5 + Math.random() * 4 : 3 + Math.random() * 3.5,
+        color,
+        life: 0.45 + Math.random() * 0.35,
+        maxLife: 0.8,
+        gravity: 320,
+        shape,
+        rot: Math.random() * Math.PI * 2,
+        vRot: (Math.random() - 0.5) * 10,
+      });
+    }
+  }
+
+  private addFloatingText(
+    x: number,
+    y: number,
+    text: string,
+    subText: string | undefined,
+    color: string,
+    scale: number,
+  ): void {
+    const clampedX = Math.max(82, Math.min(LOGICAL_WIDTH - 82, x));
+    this.floatingTexts.push({
+      x: clampedX,
+      y,
+      vy: -46,
+      text,
+      subText,
+      color,
+      scale,
+      life: 1.05,
+      maxLife: 1.05,
+    });
+  }
+
+  private updateParticles(dt: number): void {
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      const p = this.particles[i];
+      p.vy += p.gravity * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.rot += p.vRot * dt;
+      p.life -= dt;
+      if (p.life <= 0) {
+        this.particles.splice(i, 1);
+      }
+    }
+  }
+
+  private updateRings(dt: number): void {
+    for (let i = this.rings.length - 1; i >= 0; i--) {
+      const r = this.rings[i];
+      r.life -= dt;
+      const progress = 1 - Math.max(0, r.life / r.maxLife);
+      r.radius = 14 + (r.maxRadius - 14) * (1 - Math.pow(1 - progress, 2));
+      if (r.life <= 0) {
+        this.rings.splice(i, 1);
+      }
+    }
+  }
+
+  private updateFloatingTexts(dt: number): void {
+    for (let i = this.floatingTexts.length - 1; i >= 0; i--) {
+      const ft = this.floatingTexts[i];
+      ft.y += ft.vy * dt;
+      ft.vy *= Math.exp(-2.8 * dt);
+      ft.life -= dt;
+      if (ft.life <= 0) {
+        this.floatingTexts.splice(i, 1);
+      }
+    }
+  }
+
+  private updateStarbursts(dt: number): void {
+    for (let i = this.starbursts.length - 1; i >= 0; i--) {
+      const sb = this.starbursts[i];
+      sb.life -= dt;
+      sb.y -= 10 * dt;
+      if (sb.life <= 0) {
+        this.starbursts.splice(i, 1);
+      }
+    }
+  }
+}

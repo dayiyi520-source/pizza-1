@@ -1,0 +1,527 @@
+/**
+ * scripts/smoke-wx.ts
+ * 无头冒烟测试：用假的 wx API + 空实现 Canvas 上下文，验证：
+ *   1. 各机型视口计算（不拉伸、不溢出、避开安全区/胶囊按钮）
+ *   2. 触点映射与 UI 命中（端到端点击标题页"开始叠披萨"能进入游戏）
+ *   3. 全屏背景 bleed 覆盖安全区外区域
+ *   4. 微信音频：首触解锁 → BGM 播放 → SFX 播放 → 静音开关
+ *   5. 广告服务四态、每日上限、插屏频控、占位 ID 保护
+ *
+ * 运行：npm run smoke
+ */
+
+import { PlatformAdapter } from '../src/platform/PlatformAdapter';
+import { CAMPAIGN_STAGES, GameCore } from '../src/engine/GameCore';
+import { GameRenderer } from '../src/engine/GameRenderer';
+import { ResourceManager } from '../src/engine/ResourceManager';
+import { AdService } from '../src/platform/AdService';
+import { WX_AD_UNITS } from '../src/platform/wxConfig';
+
+let failures = 0;
+function check(cond: boolean, label: string, detail = ''): void {
+  if (cond) {
+    console.log(`  ✓ ${label}`);
+  } else {
+    failures += 1;
+    console.error(`  ✗ ${label}${detail ? ` — ${detail}` : ''}`);
+  }
+}
+function near(a: number, b: number, eps = 0.5): boolean {
+  return Math.abs(a - b) <= eps;
+}
+
+// ---------------------------------------------------------------------------
+// 假 Canvas / wx
+// ---------------------------------------------------------------------------
+
+interface FillRectCall { x: number; y: number; w: number; h: number }
+
+function makeContextStub(): { ctx: CanvasRenderingContext2D; fillRects: FillRectCall[] } {
+  const fillRects: FillRectCall[] = [];
+  const gradient = { addColorStop() {} };
+  const base: Record<string, unknown> = {
+    measureText: (text: string) => ({ width: String(text).length * 7 }),
+    createLinearGradient: () => gradient,
+    createRadialGradient: () => gradient,
+    getLineDash: () => [],
+    fillRect: (x: number, y: number, w: number, h: number) => {
+      fillRects.push({ x, y, w, h });
+    },
+  };
+  const ctx = new Proxy(base, {
+    get(target, prop) {
+      if (prop in target) return target[prop as string];
+      return () => {};
+    },
+    set(target, prop, value) {
+      target[prop as string] = value;
+      return true;
+    },
+  }) as unknown as CanvasRenderingContext2D;
+  return { ctx, fillRects };
+}
+
+function makeCanvasStub(
+  width = 375,
+  height = 667,
+  ctx: CanvasRenderingContext2D = makeContextStub().ctx,
+) {
+  return {
+    width,
+    height,
+    style: {},
+    getContext: () => ctx,
+    addEventListener() {},
+    removeEventListener() {},
+    setPointerCapture() {},
+    hasPointerCapture: () => false,
+    releasePointerCapture() {},
+  } as unknown as HTMLCanvasElement;
+}
+
+interface WxHarness {
+  api: Record<string, unknown>;
+  tapStart(x: number, y: number): void;
+  tapEnd(x: number, y: number): void;
+  audio: { played: string[]; unlocked: boolean };
+  fillRects: FillRectCall[];
+}
+
+function createWxHarness(profile: {
+  windowWidth: number;
+  windowHeight: number;
+  pixelRatio: number;
+  safeTop: number;
+  safeBottom: number;
+  menuBottom: number;
+}): WxHarness {
+  const touchStart: Array<(e: unknown) => void> = [];
+  const touchEnd: Array<(e: unknown) => void> = [];
+  const storage = new Map<string, string>();
+  const played: string[] = [];
+  const recCtx = makeContextStub();
+  const fillRects = recCtx.fillRects;
+  const mainCanvas = makeCanvasStub(profile.windowWidth, profile.windowHeight, recCtx.ctx);
+
+  const makeAudio = () => {
+    const ctx = {
+      src: '',
+      loop: false,
+      autoplay: false,
+      volume: 1,
+      play() {
+        played.push(ctx.src);
+      },
+      pause() {},
+      stop() {},
+      seek() {},
+      destroy() {},
+      onPlay() {},
+      onPause() {},
+      onStop() {},
+      onEnded() {},
+      onError() {},
+    };
+    return ctx;
+  };
+
+  const getWindowInfo = () => ({
+    windowWidth: profile.windowWidth,
+    windowHeight: profile.windowHeight,
+    screenWidth: profile.windowWidth,
+    screenHeight: profile.windowHeight,
+    pixelRatio: profile.pixelRatio,
+    safeArea: {
+      left: 0,
+      right: profile.windowWidth,
+      top: profile.safeTop,
+      bottom: profile.safeBottom,
+      width: profile.windowWidth,
+      height: profile.safeBottom - profile.safeTop,
+    },
+  });
+  const api: Record<string, unknown> = {
+    getWindowInfo,
+    getSystemInfoSync: getWindowInfo,
+    getMenuButtonBoundingClientRect: () => ({
+      top: profile.menuBottom - 32,
+      bottom: profile.menuBottom,
+      left: profile.windowWidth - 100,
+      right: profile.windowWidth - 7,
+      width: 93,
+      height: 32,
+    }),
+    createCanvas: () => mainCanvas,
+    createOffscreenCanvas: (opts: { width: number; height: number }) => {
+      const off = makeCanvasStub(opts.width, opts.height);
+      const offCtx = off.getContext('2d');
+      return { width: opts.width, height: opts.height, getContext: () => offCtx };
+    },
+    onTouchStart: (cb: (e: unknown) => void) => touchStart.push(cb),
+    onTouchMove: () => {},
+    onTouchEnd: (cb: (e: unknown) => void) => touchEnd.push(cb),
+    onTouchCancel: () => {},
+    onHide: () => {},
+    onShow: () => {},
+    onWindowResize: () => {},
+    onMemoryWarning: () => {},
+    onAudioInterruptionBegin: () => {},
+    onAudioInterruptionEnd: () => {},
+    setStorageSync: (k: string, v: string) => storage.set(k, v),
+    getStorageSync: (k: string) => storage.get(k) ?? '',
+    setClipboardData: (opts: { success?: () => void }) => opts.success?.(),
+    createInnerAudioContext: () => makeAudio(),
+    setInnerAudioOption: () => {},
+  };
+
+  return {
+    api,
+    tapStart: (x, y) =>
+      touchStart.forEach((cb) => cb({ touches: [{ clientX: x, clientY: y, identifier: 1 }] })),
+    tapEnd: (x, y) =>
+      touchEnd.forEach((cb) => cb({ changedTouches: [{ clientX: x, clientY: y, identifier: 1 }] })),
+    audio: { played, unlocked: false },
+    fillRects,
+  };
+}
+
+function installWx(api: Record<string, unknown>): void {
+  (globalThis as unknown as { wx?: unknown }).wx = api;
+}
+
+// ---------------------------------------------------------------------------
+// 1) 视口 + 触点 + 进入游戏
+// ---------------------------------------------------------------------------
+
+const profiles = [
+  { name: 'iPhone 13 (390×844)', windowWidth: 390, windowHeight: 844, pixelRatio: 3, safeTop: 47, safeBottom: 810, menuBottom: 86 },
+  { name: 'Android 360×780', windowWidth: 360, windowHeight: 780, pixelRatio: 3, safeTop: 24, safeBottom: 780, menuBottom: 64 },
+  { name: 'iPhone SE (320×568)', windowWidth: 320, windowHeight: 568, pixelRatio: 2, safeTop: 20, safeBottom: 568, menuBottom: 56 },
+  { name: 'iPad (768×1024)', windowWidth: 768, windowHeight: 1024, pixelRatio: 2, safeTop: 24, safeBottom: 1004, menuBottom: 58 },
+];
+
+console.log('\n[1] 视口 / 触点 / 安全区');
+
+for (const p of profiles) {
+  console.log(`\n  机型：${p.name}`);
+  const harness = createWxHarness(p);
+  installWx(harness.api);
+
+  const adapter = new PlatformAdapter();
+  const v = adapter.getViewport();
+  const expectedTop = Math.max(p.safeTop, p.menuBottom + 4);
+
+  check(v.offsetX >= -0.01, '水平方向无负偏移', `offsetX=${v.offsetX}`);
+  check(v.offsetX + 375 * v.scale <= p.windowWidth + 0.5, '内容不超出屏幕右边界');
+  check(v.offsetY + 667 * v.scale <= p.windowHeight + 0.5, '内容不超出屏幕下边界', `bottom=${(v.offsetY + 667 * v.scale).toFixed(1)}`);
+  check(near(v.offsetY, expectedTop), '内容顶部对齐安全区/胶囊下沿', `offsetY=${v.offsetY.toFixed(1)} expected=${expectedTop}`);
+  check(v.offsetY + 652 * v.scale <= p.safeBottom + 0.5, '底部按钮（dock y=652）不进入 Home Indicator 区', `y=${(v.offsetY + 652 * v.scale).toFixed(1)} safeBottom=${p.safeBottom}`);
+  check(v.offsetY + 40 * v.scale >= expectedTop - 0.01, '顶部按钮（y=40）不被刘海/胶囊遮挡');
+  check(v.bleedTop > 0 || v.offsetY === 0, '顶部安全区外区域被背景 bleed 覆盖', `bleedTop=${v.bleedTop.toFixed(1)}`);
+
+  // 触点往返
+  const rx = 120;
+  const ry = 340;
+  const clientX = v.offsetX + rx * v.scale;
+  const clientY = v.offsetY + ry * v.scale;
+  const got: { value: { x: number; y: number } | null } = { value: null };
+  adapter.onTouchStart((pt) => {
+    got.value = { x: pt.x, y: pt.y };
+  });
+  harness.tapStart(clientX, clientY);
+  const point = got.value;
+  check(
+    point !== null && near(point.x, rx) && near(point.y, ry),
+    '触点反向映射准确',
+    point ? `got=(${point.x.toFixed(1)},${point.y.toFixed(1)})` : 'no event',
+  );
+
+  // 端到端：渲染标题页 → 点击主按钮中心 → 进入 PLAYING
+  const resources = new ResourceManager(adapter);
+  resources.preloadAll();
+  const core = new GameCore(adapter);
+  const renderer = new GameRenderer(adapter, core, resources);
+  adapter.onTouchStart((pt) => renderer.handleTouchStart(pt));
+  adapter.onTouchEnd((pt) => renderer.handleTouchEnd(pt));
+  adapter.onTouchMove((pt) => renderer.handleTouchMove(pt));
+  renderer.render();
+  check(core.state === 'TITLE', '初始状态为 TITLE');
+
+  const playX = 187.5;
+  const playY = 570; // 主 CTA：x 64..311, y 544..596
+  const px = v.offsetX + playX * v.scale;
+  const py = v.offsetY + playY * v.scale;
+  harness.tapStart(px, py);
+  harness.tapEnd(px, py);
+  check(core.state === 'PLAYING', '点击"开始叠披萨"进入游戏（命中判定正确）', `state=${core.state}`);
+
+  // bleed：顶/底安全区外应有 fillRect 覆盖
+  const hasBleedFill = harness.fillRects.some((r) => r.y < -0.5 || r.y + r.h > 667.5);
+  check(hasBleedFill, '背景/遮罩绘制覆盖了 bleed 区域');
+
+  // 音频：首触解锁 → BGM 播放 → SFX 播放 → 关闭音效后不再播放
+  check(harness.audio.played.some((s) => s.includes('bgm.mp3')), '首次触摸后 BGM 开始播放');
+  const before = harness.audio.played.length;
+  adapter.playSound('click');
+  check(harness.audio.played.length === before + 1 && harness.audio.played[before].includes('click.mp3'), '音效 click 走 InnerAudioContext 播放');
+  adapter.setSfxEnabled(false);
+  const before2 = harness.audio.played.length;
+  adapter.playSound('click');
+  check(harness.audio.played.length === before2, '关闭音效后不再播放');
+  adapter.setSfxEnabled(true);
+
+  adapter.destroy();
+}
+
+// ---------------------------------------------------------------------------
+// 1b) 返回主页必须清理上一局残留（否则倒塌的塔会画在标题界面上）
+// ---------------------------------------------------------------------------
+
+console.log('\n[1b] 返回主页清理残留');
+{
+  const harness = createWxHarness(profiles[0]);
+  installWx(harness.api);
+  const adapter = new PlatformAdapter();
+  const resources = new ResourceManager(adapter);
+  resources.preloadAll();
+  const core = new GameCore(adapter);
+  const renderer = new GameRenderer(adapter, core, resources);
+
+  core.startClassicGame();
+  for (let i = 0; i < 6; i++) {
+    core.stack.push({
+      id: i + 1,
+      flavorIndex: i % 6,
+      localOffset: (i % 3) - 1,
+      localY: 508 - (i + 1) * 18,
+      width: 118,
+      mass: 1,
+      isPerfect: false,
+      squash: 0,
+      squashVel: 0,
+      localTilt: 0,
+      localTiltVel: 0,
+      targetTilt: 0,
+      fallX: 0,
+      fallY: 0,
+      fallVx: 0,
+      fallVy: 0,
+      fallRot: 0,
+      fallVRot: 0,
+    });
+  }
+  core.cameraY = 120;
+  core.targetCameraY = 120;
+  core.towerAngle = 0.2;
+  // 模拟旧实现里的"直接切 TITLE"，确认清理方法确实能兜住
+  core.state = 'TITLE';
+  renderer.render();
+  core.returnToTitle();
+  renderer.render();
+  check(
+    core.state === 'TITLE' && core.stack.length === 0 && core.cameraY === 0 && core.towerAngle === 0,
+    '返回标题页清理塔身/相机/倾角',
+    `state=${core.state} stack=${core.stack.length} cam=${core.cameraY} tilt=${core.towerAngle}`,
+  );
+
+  core.startClassicGame();
+  core.openLeaderboard();
+  check(core.leaderboardTab === 'CLASSIC', '经典无尽打开风云榜默认选中「经典」', core.leaderboardTab);
+
+  core.startStage(CAMPAIGN_STAGES[0]);
+  core.openLeaderboard();
+  check(core.leaderboardTab === 'STAGE', '闯关模式打开风云榜默认选中「闯关」', core.leaderboardTab);
+
+  core.openLeaderboard('ALL');
+  check(core.leaderboardTab === 'ALL', '显式指定榜单页时保持指定值', core.leaderboardTab);
+
+  adapter.destroy();
+}
+
+// ---------------------------------------------------------------------------
+// 2) 分享与深链
+// ---------------------------------------------------------------------------
+
+console.log('\n[2] 挑战码分享 / 深链启动');
+{
+  const harness = createWxHarness(profiles[0]);
+  let shared: { title?: string; query?: string } | null = null;
+  let menuShown = false;
+  (harness.api as Record<string, unknown>).shareAppMessage = (opts: { title?: string; query?: string }) => {
+    shared = opts;
+  };
+  (harness.api as Record<string, unknown>).showShareMenu = () => {
+    menuShown = true;
+  };
+  (harness.api as Record<string, unknown>).getLaunchOptionsSync = () => ({
+    query: { code: 'PZ-ABCDEF' },
+  });
+  installWx(harness.api);
+
+  const adapter = new PlatformAdapter();
+  check(menuShown, '启动时开启右上角转发菜单');
+  check(adapter.getLaunchCode() === 'PZ-ABCDEF', '读取启动参数中的挑战码');
+
+  const core = new GameCore(adapter);
+  const code = core.encodeChallengeCode({ gravity: 1.2, wobbleSpeed: 2, wobbleRange: 100, friction: 1, bounciness: 0.2 });
+  const ok = core.applyChallengeCode(code);
+  check(ok && core.state === 'PLAYING', '合法挑战码直接进入好友挑战局', `state=${core.state}`);
+  check(core.activeChallengeCode === code.toUpperCase(), '挑战码被正确记录');
+
+  const sharedOk = await adapter.shareChallenge(code, 12);
+  check(sharedOk && shared !== null, '分享挑战码调用 shareAppMessage');
+  check(
+    shared !== null && String((shared as { query?: string }).query).includes('code='),
+    '分享参数携带 code（好友点开可直达挑战）',
+  );
+  adapter.destroy();
+}
+
+// ---------------------------------------------------------------------------
+// 3) 广告服务
+// ---------------------------------------------------------------------------
+
+console.log('\n[3] AdService（微信端）');
+
+const storage = new Map<string, string>();
+const adStorage = {
+  get: (k: string) => storage.get(k) ?? null,
+  set: (k: string, v: string) => void storage.set(k, v),
+};
+
+// 占位 ID：应判定未配置且不发奖
+{
+  const harness = createWxHarness(profiles[0]);
+  installWx(harness.api);
+  const ads = new AdService(true, adStorage, () => Date.now());
+  check(ads.isReady('revive') === false, '占位 adUnitId 判定为未就绪');
+  const result = await ads.showRewarded('revive', 'test');
+  check(result === 'unavailable', '占位 adUnitId 返回 unavailable（不发奖）', result);
+}
+
+// 真实 ID（模拟）：四态 + 每日上限
+{
+  let ended = true;
+  let shownCount = 0;
+  let loadCbs: Array<() => void> = [];
+  let closeCbs: Array<(res?: { isEnded?: boolean }) => void> = [];
+
+  const units = WX_AD_UNITS as unknown as {
+    rewarded: Record<string, string>;
+    interstitial: string;
+  };
+  units.rewarded.revive = 'adunit-test-revive';
+  units.rewarded.double = 'adunit-test-double';
+  units.rewarded.booster = 'adunit-test-booster';
+  units.interstitial = 'adunit-test-interstitial';
+
+  const harness = createWxHarness(profiles[0]);
+  const api = harness.api;
+  api.createRewardedVideoAd = () => {
+    const ad = {
+      load() {
+        loadCbs.forEach((cb) => cb());
+        return Promise.resolve();
+      },
+      show() {
+        shownCount += 1;
+        setTimeout(() => closeCbs.forEach((cb) => cb({ isEnded: ended })), 0);
+        return Promise.resolve();
+      },
+      onLoad(cb: () => void) {
+        loadCbs.push(cb);
+        setTimeout(cb, 0);
+      },
+      onError() {},
+      onClose(cb: (res?: { isEnded?: boolean }) => void) {
+        closeCbs = [cb];
+      },
+    };
+    return ad;
+  };
+  api.createInterstitialAd = () => ({
+    load: () => Promise.resolve(),
+    show: () => {
+      shownCount += 1;
+      return Promise.resolve();
+    },
+    onLoad(cb: () => void) {
+      setTimeout(cb, 0);
+    },
+    onError() {},
+    onClose() {},
+  });
+  installWx(api);
+
+  let fakeNow = Date.now();
+  const ads = new AdService(true, adStorage, () => fakeNow);
+  await new Promise((r) => setTimeout(r, 5));
+  check(ads.isReady('revive') === true, 'adUnitId 配置后 onLoad 标记为就绪');
+
+  const rewarded = await ads.showRewarded('revive', 'test');
+  check(rewarded === 'rewarded', '完整观看返回 rewarded', rewarded);
+
+  ended = false;
+  const cancelled = await ads.showRewarded('revive', 'test');
+  check(cancelled === 'cancelled', '中途关闭返回 cancelled', cancelled);
+
+  // 每日上限：每次 rewarded 都计数
+  ended = true;
+  let capped = false;
+  for (let i = 0; i < 14; i++) {
+    const r = await ads.showRewarded('booster_shield', 'test');
+    if (r === 'unavailable') {
+      capped = true;
+      break;
+    }
+  }
+  check(capped, '达到每日上限后返回 unavailable');
+
+  // 插屏频控
+  const ads2Storage = new Map<string, string>();
+  let interShown = 0;
+  api.createInterstitialAd = () => ({
+    load: () => Promise.resolve(),
+    show: () => {
+      interShown += 1;
+      return Promise.resolve();
+    },
+    onLoad(cb: () => void) {
+      setTimeout(cb, 0);
+    },
+    onError() {},
+    onClose() {},
+  });
+  // 新实例使用同一个 api（已安装）
+  const ads3 = new AdService(
+    true,
+    { get: (k) => ads2Storage.get(k) ?? null, set: (k, v) => void ads2Storage.set(k, v) },
+    () => fakeNow,
+  );
+  ads3.noteRunStarted();
+  ads3.noteRunStarted();
+  await ads3.maybeShowInterstitial('game_over');
+  check(interShown === 0, '前 3 局不弹插屏');
+
+  ads3.noteRunStarted();
+  fakeNow += 61_000;
+  await ads3.maybeShowInterstitial('game_over');
+  check(interShown === 1, '第 3 局且启动 60s 后允许插屏', `shown=${interShown}`);
+  await ads3.maybeShowInterstitial('game_over');
+  check(interShown === 1, '插屏最小间隔内不重复展示');
+  fakeNow += 91_000;
+  await ads3.maybeShowInterstitial('game_over');
+  check(interShown === 2, '超过最小间隔后可以再次展示', `shown=${interShown}`);
+
+  // Web 模式：四态映射
+  const webAds = new AdService(false, adStorage, () => fakeNow);
+  webAds.setWebHandler(async () => true);
+  check((await webAds.showRewarded('revive', 'x')) === 'rewarded', 'Web 模拟广告：true → rewarded');
+  webAds.setWebHandler(async () => false);
+  check((await webAds.showRewarded('revive', 'x')) === 'cancelled', 'Web 模拟广告：false → cancelled');
+}
+
+// ---------------------------------------------------------------------------
+
+console.log(`\n结果：${failures === 0 ? '全部通过 ✓' : `${failures} 项失败 ✗`}`);
+if (failures > 0) process.exit(1);

@@ -1,0 +1,46 @@
+/**
+ * wxConfig.ts
+ * 微信小游戏侧的可配置项（提交前必须替换为真实值）。
+ *
+ * 获取方式：微信公众平台 → 流量主（广告变现）→ 创建广告位。
+ * - 激励视频：建议按场景拆 3 个广告位（复活 / 双倍 / 道具），便于分点位观察 eCPM。
+ * - 插屏：1 个广告位即可。
+ *
+ * 占位串（以 adunit-REPLACE 开头）会被 AdService 判定为"未配置"，
+ * 此时广告按钮会提示"广告暂未开放"，不会崩溃，也不会有任何收入。
+ */
+/** 小游戏版本号：上传时填写一致的值，便于在玩家/测试者日志里确认跑的是哪个包。 */
+export const GAME_VERSION = '1.0.0';
+
+export const WX_AD_UNITS = {
+  rewarded: {
+    /** 失败复活 / 关卡续命 */
+    revive: 'adunit-REPLACE-REVIVE',
+    /** 结算双倍 / 翻倍奖励 */
+    double: 'adunit-REPLACE-DOUBLE',
+    /** 补给站道具 */
+    booster: 'adunit-REPLACE-BOOSTER',
+  },
+  /** 插屏（过关/失败返回菜单的过渡） */
+  interstitial: 'adunit-REPLACE-INTERSTITIAL',
+} as const;
+
+export type RewardedUnitKey = keyof typeof WX_AD_UNITS.rewarded;
+
+export const AD_PLACEHOLDER_PREFIX = 'adunit-REPLACE';
+
+/** 广告频控参数（可后续接入远端配置 / A/B）。 */
+export const AD_RULES = {
+  /** 激励视频单点位每日上限（微信侧另有更严格的上限，这里只是本地保护） */
+  rewardedDailyCap: 12,
+  /** 插屏两次之间最小间隔 */
+  interstitialMinIntervalMs: 90_000,
+  /** 任意广告之后进入插屏的最小间隔 */
+  minGapAfterAnyAdMs: 30_000,
+  /** 启动后多久内不出插屏（官方限制"启动一定时间内不允许展示"） */
+  interstitialStartupGraceMs: 60_000,
+  /** 单日插屏上限 */
+  interstitialDailyCap: 8,
+  /** 新用户前 N 局不弹插屏 */
+  interstitialFirstRunsGrace: 3,
+} as const;
