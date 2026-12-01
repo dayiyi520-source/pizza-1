@@ -41,7 +41,7 @@ export const PIZZA_FLAVORS: PizzaFlavorMeta[] = [
   {
     id: 'pepperoni',
     name: '经典腊肠',
-    tagline: '第1关起解锁 · 意式烟熏腊肠 · 均衡标准款',
+    tagline: '意式烟熏腊肠 · 均衡标准款',
     unlockStage: 1,
     crustColor: '#E59A3C',
     crustRimColor: '#F5B85D',
@@ -58,7 +58,7 @@ export const PIZZA_FLAVORS: PizzaFlavorMeta[] = [
   {
     id: 'veggie',
     name: '田园鲜蔬',
-    tagline: '第2关起解锁 · 青椒橄榄脆爽 · 轻盈易落盘',
+    tagline: '青椒橄榄脆爽 · 轻盈易落盘',
     unlockStage: 2,
     crustColor: '#DF9132',
     crustRimColor: '#F3B455',
@@ -75,7 +75,7 @@ export const PIZZA_FLAVORS: PizzaFlavorMeta[] = [
   {
     id: 'margherita',
     name: '玛格丽特',
-    tagline: '第5关起解锁 · 罗勒番茄水牛芝士 · 均衡耐摆',
+    tagline: '罗勒番茄水牛芝士 · 均衡耐摆',
     unlockStage: 5,
     crustColor: '#D9852B',
     crustRimColor: '#F0AC4E',
@@ -92,7 +92,7 @@ export const PIZZA_FLAVORS: PizzaFlavorMeta[] = [
   {
     id: 'hawaiian',
     name: '夏威夷凤梨',
-    tagline: '第11关起解锁 · 焦糖凤梨配烟肉 · 甜咸扎实',
+    tagline: '焦糖凤梨配烟肉 · 甜咸扎实',
     unlockStage: 11,
     crustColor: '#E89D3D',
     crustRimColor: '#F8C065',
@@ -109,7 +109,7 @@ export const PIZZA_FLAVORS: PizzaFlavorMeta[] = [
   {
     id: 'truffle',
     name: '黑松露菌菇',
-    tagline: '第22关起解锁 · 白酱蘑菇风味 · 厚实稳重',
+    tagline: '白酱蘑菇风味 · 厚实稳重',
     unlockStage: 22,
     crustColor: '#C87C28',
     crustRimColor: '#E79F45',
@@ -126,7 +126,7 @@ export const PIZZA_FLAVORS: PizzaFlavorMeta[] = [
   {
     id: 'golden',
     name: '黄金至尊',
-    tagline: '第8关起解锁 · 蜂蜜冲刺稳塔回正 + 1.5倍得分',
+    tagline: '蜂蜜冲刺稳塔回正 + 1.5倍得分',
     unlockStage: 8,
     crustColor: '#D97706',
     crustRimColor: '#FBBF24',
@@ -145,7 +145,7 @@ export const PIZZA_FLAVORS: PizzaFlavorMeta[] = [
   {
     id: 'sticky_cheese',
     name: '拉丝特浓芝士',
-    tagline: '第14关起解锁 · 承接面 +25% · 强力黏合稳固塔身',
+    tagline: '承接面 +25% · 强力黏合稳固塔身',
     unlockStage: 14,
     crustColor: '#F59E0B',
     crustRimColor: '#FDE68A',
@@ -164,7 +164,7 @@ export const PIZZA_FLAVORS: PizzaFlavorMeta[] = [
   {
     id: 'double_meat',
     name: '重磅双层肉皇',
-    tagline: '第32关起解锁 · 抗风 75% · 超强压阵但忌偏心',
+    tagline: '抗风 75% · 超强压阵但忌偏心',
     unlockStage: 32,
     crustColor: '#9A3412',
     crustRimColor: '#EA580C',
@@ -183,7 +183,7 @@ export const PIZZA_FLAVORS: PizzaFlavorMeta[] = [
   {
     id: 'crispy_thin',
     name: '星厨黄金薄脆',
-    tagline: '第42关起解锁 · 轻盈酥脆 · 得分 1.8倍 暴击',
+    tagline: '轻盈酥脆 · 得分 1.8倍 暴击',
     unlockStage: 42,
     crustColor: '#CA8A04',
     crustRimColor: '#FACC15',
@@ -202,7 +202,7 @@ export const PIZZA_FLAVORS: PizzaFlavorMeta[] = [
   {
     id: 'anchor_pie',
     name: '海神锚定披萨',
-    tagline: '第1关起每第 5 块必出 · 宽大厚重强力扶正倾斜高塔',
+    tagline: '每第 5 块必出 · 宽大厚重强力扶正倾斜高塔',
     unlockStage: 1,
     crustColor: '#B45309',
     crustRimColor: '#FCD34D',
@@ -221,7 +221,7 @@ export const PIZZA_FLAVORS: PizzaFlavorMeta[] = [
   {
     id: 'bbq_steak',
     name: '夜市炭火烤肉',
-    tagline: '第18关起解锁 · 秘制辣酱配厚切烤肉，抗风 45%',
+    tagline: '秘制辣酱配厚切烤肉，抗风 45%',
     unlockStage: 18,
     crustColor: '#B45309',
     crustRimColor: '#D97706',
@@ -240,7 +240,7 @@ export const PIZZA_FLAVORS: PizzaFlavorMeta[] = [
   {
     id: 'cloud_caramel',
     name: '云端海盐焦糖',
-    tagline: '第27关起解锁 · 轻盈绵密焦糖奶盖，承接面 +18%',
+    tagline: '轻盈绵密焦糖奶盖，承接面 +18%',
     unlockStage: 27,
     crustColor: '#EAB308',
     crustRimColor: '#FEF08A',
@@ -259,7 +259,7 @@ export const PIZZA_FLAVORS: PizzaFlavorMeta[] = [
   {
     id: 'volcano_lava',
     name: '火山熔岩培根',
-    tagline: '第37关起解锁 · 熔岩浓芝强力黏合 + 1.5倍得分',
+    tagline: '熔岩浓芝强力黏合 + 1.5倍得分',
     unlockStage: 37,
     crustColor: '#7C2D12',
     crustRimColor: '#EA580C',
@@ -278,7 +278,7 @@ export const PIZZA_FLAVORS: PizzaFlavorMeta[] = [
   {
     id: 'frost_berry',
     name: '极地冰霜蓝莓',
-    tagline: '第47关起解锁 · 冰爽蓝莓凝脂，防滑黏合稳塔',
+    tagline: '冰爽蓝莓凝脂，防滑黏合稳塔',
     unlockStage: 47,
     crustColor: '#64748B',
     crustRimColor: '#BAE6FD',
@@ -297,7 +297,7 @@ export const PIZZA_FLAVORS: PizzaFlavorMeta[] = [
   {
     id: 'michelin_truffle',
     name: '米其林金箔鱼子',
-    tagline: '第53关起解锁 · 黑金松露鱼子酱，2.0倍传奇暴击',
+    tagline: '黑金松露鱼子酱，2.0倍传奇暴击',
     unlockStage: 53,
     crustColor: '#92400E',
     crustRimColor: '#FDE047',

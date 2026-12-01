@@ -1630,17 +1630,6 @@ export class GameRenderer {
       'right',
     );
 
-    drawFittedText(
-      ctx,
-      '全部风味均需在「主厨闯关」对应关卡中接住解锁',
-      cx,
-      70,
-      w - 48,
-      '700 11px system-ui, "PingFang SC", sans-serif',
-      '#FDE68A',
-      'center',
-    );
-
     const orderedFlavors = PIZZA_FLAVORS.map((flavor, idx) => ({ flavor, idx })).sort(
       (a, b) => a.flavor.unlockStage - b.flavor.unlockStage || a.idx - b.idx,
     );
@@ -1670,7 +1659,7 @@ export class GameRenderer {
       const maxTextW = cardW - 144;
       drawFittedText(
         ctx,
-        unlocked ? flavor.name : `${flavor.name} (第${flavor.unlockStage}关解锁)`,
+        flavor.name,
         cardX + 130,
         cardY + 26,
         maxTextW,
