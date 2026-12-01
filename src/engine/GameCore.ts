@@ -32,6 +32,14 @@ export interface BoosterInventory {
   magnet: number;
 }
 
+/** 道具每日赠送 / 广告获取的本地记录 */
+export interface BoosterDailyState {
+  /** YYYY-MM-DD（本地时区） */
+  date: string;
+  freeGranted: boolean;
+  adCounts: BoosterInventory;
+}
+
 export interface AdModalState {
   active: boolean;
   title: string;
@@ -207,8 +215,14 @@ const STORAGE_STAGES_KEY = 'pizza_tower_stages_v1';
 const STORAGE_CATALOG_KEY = 'pizza_tower_catalog_v2';
 const STORAGE_PREFS_KEY = 'pizza_tower_prefs_v1';
 const STORAGE_BOOSTERS_KEY = 'pizza_tower_boosters_v1';
+const STORAGE_BOOSTER_DAILY_KEY = 'pizza_tower_booster_daily_v1';
 
 const BASE36 = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+function clampInt(value: unknown, min: number, max: number): number {
+  const n = Math.floor(Number(value) || 0);
+  return Math.min(max, Math.max(min, n));
+}
 
 export const WORLD_CENTER_X = LOGICAL_WIDTH / 2;
 export const PLATTER_WORLD_Y = 508;
@@ -357,7 +371,15 @@ function buildCampaignStages(): StageDefinition[] {
 
 export const CAMPAIGN_STAGES: StageDefinition[] = buildCampaignStages();
 
-export const MAX_BOOSTER_STOCK = 5;
+export const MAX_BOOSTER_STOCK = 10;
+
+/** 每日免费赠送的每种道具数量 */
+export const FREE_DAILY_BOOSTERS = 2;
+
+/** 每种道具每日通过广告获取的上限 */
+export const BOOSTER_AD_DAILY_CAP = 5;
+
+const BOOSTER_TYPES: BoosterType[] = ['shield', 'honey', 'glaze', 'magnet'];
 
 export interface EndlessPhaseState {
   phaseIndex: number;
@@ -469,6 +491,11 @@ export class GameCore {
 
   // IAA 激励广告与增益道具状态（与局内自然触发机制完全独立计算）
   public boosters: BoosterInventory = { shield: 0, honey: 0, glaze: 0, magnet: 0 };
+  public boosterDaily: BoosterDailyState = {
+    date: '',
+    freeGranted: false,
+    adCounts: { shield: 0, honey: 0, glaze: 0, magnet: 0 },
+  };
   public runBoosters: BoosterInventory = { shield: 0, honey: 0, glaze: 0, magnet: 0 };
   public shieldBoostTimer = 0;
   public readonly shieldBoostDuration = 6.0;
@@ -598,6 +625,7 @@ export class GameCore {
     this.initDefaultStages();
     this.loadPersistentState();
     this.resetRunState();
+    this.ensureDailyBoosterGift();
   }
 
   private initDefaultStages(): void {
@@ -693,6 +721,78 @@ export class GameCore {
         this.boosters = { shield: 0, honey: 0, glaze: 0, magnet: 0 };
       }
     }
+
+    const rawDaily = this.platform.loadData(STORAGE_BOOSTER_DAILY_KEY);
+    if (rawDaily) {
+      try {
+        const parsed = JSON.parse(rawDaily) as Partial<BoosterDailyState>;
+        this.boosterDaily = {
+          date: typeof parsed.date === 'string' ? parsed.date : '',
+          freeGranted: Boolean(parsed.freeGranted),
+          adCounts: {
+            shield: clampInt(parsed.adCounts?.shield, 0, BOOSTER_AD_DAILY_CAP),
+            honey: clampInt(parsed.adCounts?.honey, 0, BOOSTER_AD_DAILY_CAP),
+            glaze: clampInt(parsed.adCounts?.glaze, 0, BOOSTER_AD_DAILY_CAP),
+            magnet: clampInt(parsed.adCounts?.magnet, 0, BOOSTER_AD_DAILY_CAP),
+          },
+        };
+      } catch {
+        this.boosterDaily = {
+          date: '',
+          freeGranted: false,
+          adCounts: { shield: 0, honey: 0, glaze: 0, magnet: 0 },
+        };
+      }
+    }
+    this.ensureBoosterDailyDate();
+  }
+
+  private saveBoosterDaily(): void {
+    this.platform.saveData(STORAGE_BOOSTER_DAILY_KEY, JSON.stringify(this.boosterDaily));
+  }
+
+  private todayKey(): string {
+    const d = new Date();
+    const m = `${d.getMonth() + 1}`.padStart(2, '0');
+    const day = `${d.getDate()}`.padStart(2, '0');
+    return `${d.getFullYear()}-${m}-${day}`;
+  }
+
+  /** 跨天重置：清空广告计数与赠送标记（不改变已有库存）。 */
+  private ensureBoosterDailyDate(): void {
+    const today = this.todayKey();
+    if (this.boosterDaily.date === today) return;
+    this.boosterDaily = {
+      date: today,
+      freeGranted: false,
+      adCounts: { shield: 0, honey: 0, glaze: 0, magnet: 0 },
+    };
+    this.saveBoosterDaily();
+  }
+
+  /** 每日首次进入时赠送每种道具 2 个（幂等，多次调用不会重复发）。 */
+  public ensureDailyBoosterGift(showToast = true): void {
+    this.ensureBoosterDailyDate();
+    if (this.boosterDaily.freeGranted) return;
+    this.boosterDaily.freeGranted = true;
+    for (const type of BOOSTER_TYPES) {
+      this.boosters[type] = Math.min(MAX_BOOSTER_STOCK, this.boosters[type] + FREE_DAILY_BOOSTERS);
+    }
+    this.saveBoosters();
+    this.saveBoosterDaily();
+    if (showToast) {
+      this.showToast(`每日补给已发放：4 种道具各 +${FREE_DAILY_BOOSTERS} 个`, 2.6);
+    }
+  }
+
+  /** 今日该道具还能通过广告获取几次。 */
+  public getBoosterAdRemaining(type: BoosterType): number {
+    this.ensureBoosterDailyDate();
+    return Math.max(0, BOOSTER_AD_DAILY_CAP - this.boosterDaily.adCounts[type]);
+  }
+
+  public isBoosterAdAvailable(type: BoosterType): boolean {
+    return this.getBoosterAdRemaining(type) > 0;
   }
 
   private saveBoosters(): void {
@@ -1072,6 +1172,7 @@ export class GameCore {
   }
 
   public startClassicGame(): void {
+    this.ensureDailyBoosterGift();
     this.activeConfig = { ...DEFAULT_PHYSICS };
     this.activeModeName = '经典无尽';
     this.activeChallengeCode = 'CLASSIC';
@@ -1087,6 +1188,7 @@ export class GameCore {
   }
 
   public startStage(stage: StageDefinition): void {
+    this.ensureDailyBoosterGift();
     const prog = this.stageProgress[stage.id];
     if (!prog?.unlocked) {
       this.platform.playSound('wobble');
@@ -1147,6 +1249,7 @@ export class GameCore {
   }
 
   public restartCurrentGame(): void {
+    this.ensureDailyBoosterGift();
     this.resetRunState();
     this.state = 'PLAYING';
     this.platform.noteRunStarted();
@@ -1239,6 +1342,8 @@ export class GameCore {
   }
 
   public openSupply(returnTo?: GameState): void {
+    // 补给站界面本身已展示"每日赠 2"，这里静默发放，避免 Toast 压住弹窗标题
+    this.ensureDailyBoosterGift(false);
     this.supplyReturnState = returnTo ?? this.state;
     this.state = 'SUPPLY';
   }
@@ -1259,9 +1364,15 @@ export class GameCore {
 
   public async watchAdForBooster(type: BoosterType): Promise<boolean> {
     if (this.isAdBusy) return false;
+    this.ensureBoosterDailyDate();
     if (this.boosters[type] >= MAX_BOOSTER_STOCK) {
       this.platform.playSound('wobble');
       this.showToast(`该道具库存已满（上限 ${MAX_BOOSTER_STOCK} 个）`);
+      return false;
+    }
+    if (!this.isBoosterAdAvailable(type)) {
+      this.platform.playSound('wobble');
+      this.showToast(`今日该道具广告获取已达上限（${BOOSTER_AD_DAILY_CAP} 次），明天再来~`);
       return false;
     }
     const meta: Record<BoosterType, { placement: 'booster_shield' | 'booster_honey' | 'booster_glaze' | 'booster_magnet'; title: string; toast: string }> = {
@@ -1277,9 +1388,17 @@ export class GameCore {
     this.isAdBusy = false;
     if (result === 'rewarded') {
       this.boosters[type] = Math.min(MAX_BOOSTER_STOCK, this.boosters[type] + 1);
+      this.boosterDaily.adCounts[type] = Math.min(
+        BOOSTER_AD_DAILY_CAP,
+        this.boosterDaily.adCounts[type] + 1,
+      );
       this.saveBoosters();
+      this.saveBoosterDaily();
       this.platform.playSound('victory');
-      this.showToast(`${info.toast}（当前 ${this.boosters[type]}/${MAX_BOOSTER_STOCK}）`, 2.0);
+      this.showToast(
+        `${info.toast}（库存 ${this.boosters[type]}/${MAX_BOOSTER_STOCK} · 今日广告 ${this.boosterDaily.adCounts[type]}/${BOOSTER_AD_DAILY_CAP}）`,
+        2.4,
+      );
       return true;
     }
     this.showAdFailureToast(result);

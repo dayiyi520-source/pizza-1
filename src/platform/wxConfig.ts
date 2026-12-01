@@ -34,8 +34,8 @@ export const AD_DEBUG = true;
 
 /** 广告频控参数（可后续接入远端配置 / A/B）。 */
 export const AD_RULES = {
-  /** 激励视频单点位每日上限（微信侧另有更严格的上限，这里只是本地保护） */
-  rewardedDailyCap: 12,
+  /** 激励视频单广告位每日上限（4 种道具共用 booster 位：5 次/样 × 4 样 = 20，留余量到 24） */
+  rewardedDailyCap: 24,
   /** 插屏两次之间最小间隔 */
   interstitialMinIntervalMs: 90_000,
   /** 任意广告之后进入插屏的最小间隔 */

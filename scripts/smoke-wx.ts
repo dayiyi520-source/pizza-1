@@ -11,11 +11,11 @@
  */
 
 import { PlatformAdapter } from '../src/platform/PlatformAdapter';
-import { CAMPAIGN_STAGES, GameCore } from '../src/engine/GameCore';
+import { BOOSTER_AD_DAILY_CAP, CAMPAIGN_STAGES, FREE_DAILY_BOOSTERS, GameCore } from '../src/engine/GameCore';
 import { GameRenderer } from '../src/engine/GameRenderer';
 import { ResourceManager } from '../src/engine/ResourceManager';
 import { AdService } from '../src/platform/AdService';
-import { WX_AD_UNITS } from '../src/platform/wxConfig';
+import { AD_RULES, WX_AD_UNITS } from '../src/platform/wxConfig';
 
 let failures = 0;
 function check(cond: boolean, label: string, detail = ''): void {
@@ -287,6 +287,22 @@ console.log('\n[1b] 返回主页清理残留');
   const core = new GameCore(adapter);
   const renderer = new GameRenderer(adapter, core, resources);
 
+  check(
+    core.boosters.shield === FREE_DAILY_BOOSTERS &&
+      core.boosters.honey === FREE_DAILY_BOOSTERS &&
+      core.boosters.glaze === FREE_DAILY_BOOSTERS &&
+      core.boosters.magnet === FREE_DAILY_BOOSTERS,
+    '每日赠送每种道具 2 个',
+    JSON.stringify(core.boosters),
+  );
+  check(core.getBoosterAdRemaining('shield') === BOOSTER_AD_DAILY_CAP, '每日广告获取上限 5 次/样');
+  core.ensureDailyBoosterGift();
+  check(core.boosters.shield === FREE_DAILY_BOOSTERS, '每日赠送幂等，不会重复发放');
+
+  core.boosterDaily.adCounts.shield = BOOSTER_AD_DAILY_CAP;
+  check(core.isBoosterAdAvailable('shield') === false, '达到广告上限后 isBoosterAdAvailable=false');
+  core.boosterDaily.adCounts.shield = 0;
+
   core.startClassicGame();
   for (let i = 0; i < 6; i++) {
     core.stack.push({
@@ -468,7 +484,7 @@ const adStorage = {
   // 每日上限：每次 rewarded 都计数
   ended = true;
   let capped = false;
-  for (let i = 0; i < 14; i++) {
+  for (let i = 0; i < AD_RULES.rewardedDailyCap + 2; i++) {
     const r = await ads.showRewarded('booster_shield', 'test');
     if (r === 'unavailable') {
       capped = true;

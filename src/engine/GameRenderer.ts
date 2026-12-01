@@ -23,6 +23,8 @@ import {
   GameCore,
   GlazeRing,
   MAX_BOOSTER_STOCK,
+  FREE_DAILY_BOOSTERS,
+  BOOSTER_AD_DAILY_CAP,
   PLATTER_WORLD_Y,
   STACK_STEP_Y,
   STAGE_CHAPTERS,
@@ -3811,7 +3813,7 @@ export class GameRenderer {
 
     drawFittedText(
       ctx,
-      `初始库存为 0 · 每样上限 ${MAX_BOOSTER_STOCK} 个 · 无尽开局自动带入 1 个`,
+      `每日赠 ${FREE_DAILY_BOOSTERS} 个 · 每样上限 ${MAX_BOOSTER_STOCK} · 广告每日每样 ${BOOSTER_AD_DAILY_CAP} 次`,
       cx,
       my + 32,
       mw - 24,
@@ -3839,7 +3841,10 @@ export class GameRenderer {
       const cardW = mw - 28;
       const cardH = 84;
       const count = this.core.boosters[item.type];
+      const used = this.core.boosterDaily.adCounts[item.type];
+      const remaining = this.core.getBoosterAdRemaining(item.type);
       const isFull = count >= MAX_BOOSTER_STOCK;
+      const adCapped = remaining <= 0;
       const maxDescW = cardW - 66 - 92;
 
       roundRectPath(ctx, cardX, cardY, cardW, cardH, 14);
@@ -3888,13 +3893,16 @@ export class GameRenderer {
       this.ui.drawButton(ctx, {
         id: `supply_get_${item.type}`,
         rect: { x: cardX + cardW - 84, y: cardY + 21, w: 74, h: 42 },
-        label: isFull ? `已满${MAX_BOOSTER_STOCK}/${MAX_BOOSTER_STOCK}` : '看广告+1',
-        bgTop: isFull ? '#64748B' : '#34D399',
-        bgBottom: isFull ? '#334155' : '#059669',
-        lipColor: isFull ? '#1E293B' : '#064E3B',
+        label: isFull ? '已满' : adCapped ? '今日上限' : '看广告+1',
+        subLabel: isFull
+          ? `${count}/${MAX_BOOSTER_STOCK}`
+          : `今日 ${used}/${BOOSTER_AD_DAILY_CAP}`,
+        bgTop: isFull ? '#64748B' : adCapped ? '#B45309' : '#34D399',
+        bgBottom: isFull ? '#334155' : adCapped ? '#78350F' : '#059669',
+        lipColor: isFull ? '#1E293B' : adCapped ? '#451A03' : '#064E3B',
         fontSize: 11,
         radius: 10,
-        disabled: isFull,
+        disabled: isFull || adCapped,
         onClick: () => {
           this.platform.playSound('click');
           void this.core.watchAdForBooster(item.type);
