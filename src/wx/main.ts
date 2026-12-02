@@ -84,7 +84,6 @@ function boot(): void {
         TAG,
         'ads ready',
         `revive=${currentAdapter.isRewardedAdReady('revive')}`,
-        `double=${currentAdapter.isRewardedAdReady('double_score')}`,
         `booster=${currentAdapter.isRewardedAdReady('booster_shield')}`,
       );
     }, 1500);

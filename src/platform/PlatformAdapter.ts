@@ -23,6 +23,7 @@ import {
 import { AdPlacement, AdResult, AdService, InterstitialScene, WebAdHandler } from './AdService';
 import {
   CloudLeaderboard,
+  CloudRankCategory,
   CloudRankResult,
   CloudScorePayload,
   CloudSubmitResult,
@@ -85,7 +86,7 @@ export interface OffscreenCanvasSurface {
   height: number;
 }
 
-/** 成绩卡内容（只含成绩，不含道具/复活/任何奖励）。 */
+/** 成绩卡内容（只含成绩与主厨资历，不含道具/复活/任何奖励）。 */
 export interface ScoreCardData {
   score: number;
   height: number;
@@ -94,6 +95,14 @@ export interface ScoreCardData {
   modeName: string;
   isNewBest: boolean;
   bestScore: number;
+  alias?: string;
+  stars?: number;
+  chefNumber?: number;
+  chefDays?: number;
+  clearedStages?: number;
+  totalStages?: number;
+  unlockedFlavors?: number;
+  totalFlavors?: number;
 }
 
 /** 从分享卡片带过来的挑战信息。 */
@@ -131,7 +140,7 @@ export interface IPlatformAdapter {
   /** 云端排行榜：未配置云开发环境时返回 false，UI 会显示"未开通"。 */
   cloudLeaderboardEnabled(): boolean;
   cloudSubmitScore(payload: CloudScorePayload): Promise<CloudSubmitResult>;
-  cloudGetTop(limit?: number): Promise<CloudRankResult>;
+  cloudGetTop(category?: CloudRankCategory, limit?: number): Promise<CloudRankResult>;
   playSound(name: SoundName, options?: SoundOptions): void;
   setMuted(muted: boolean): void;
   isMuted(): boolean;
@@ -766,8 +775,8 @@ export class PlatformAdapter implements IPlatformAdapter {
     return this.cloud.submit(payload);
   }
 
-  public cloudGetTop(limit?: number): Promise<CloudRankResult> {
-    return this.cloud.fetchTop(limit);
+  public cloudGetTop(category?: CloudRankCategory, limit?: number): Promise<CloudRankResult> {
+    return this.cloud.fetchTop(category, limit);
   }
 
   public async copyToClipboard(text: string): Promise<boolean> {
@@ -925,8 +934,65 @@ function makeLaunchKey(query?: Record<string, string | undefined>): string {
   return `${query.code}|${query.h ?? ''}|${query.s ?? ''}`;
 }
 
-/** 用纯 Canvas 画 500×400（5:4）成绩卡：没有任何道具/复活/奖励信息。 */
-function drawScoreCard(
+function traceCardRoundRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+): void {
+  const rad = Math.max(0, Math.min(r, w / 2, h / 2));
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.lineTo(x + w - rad, y);
+  ctx.arcTo(x + w, y, x + w, y + rad, rad);
+  ctx.lineTo(x + w, y + h - rad);
+  ctx.arcTo(x + w, y + h, x + w - rad, y + h, rad);
+  ctx.lineTo(x + rad, y + h);
+  ctx.arcTo(x, y + h, x, y + h - rad, rad);
+  ctx.lineTo(x, y + rad);
+  ctx.arcTo(x, y, x + rad, y, rad);
+  ctx.closePath();
+}
+
+function getChefRankBadge(height: number, score: number): {
+  title: string;
+  stamp: string;
+  color: string;
+} {
+  if (height >= 36 || score >= 3600) {
+    return { title: '传奇披萨神', stamp: '传奇级', color: '#DC2626' };
+  }
+  if (height >= 26 || score >= 2400) {
+    return { title: '米其林主厨', stamp: '米其林', color: '#7C3AED' };
+  }
+  if (height >= 18 || score >= 1400) {
+    return { title: '五星主厨', stamp: '五星级', color: '#059669' };
+  }
+  if (height >= 12 || score >= 750) {
+    return { title: '招牌主厨', stamp: '招牌级', color: '#0284C7' };
+  }
+  if (height >= 6 || score >= 300) {
+    return { title: '新锐主厨', stamp: '已转正', color: '#D97706' };
+  }
+  return { title: '见习厨师', stamp: '实习期', color: '#64748B' };
+}
+
+function fitCardLabel(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string {
+  if (ctx.measureText(text).width <= maxWidth) return text;
+  let trimmed = text;
+  while (trimmed.length > 1 && ctx.measureText(`${trimmed}…`).width > maxWidth) {
+    trimmed = trimmed.slice(0, -1);
+  }
+  return `${trimmed}…`;
+}
+
+/**
+ * 绘制 500×400（5:4）主厨战绩卡：
+ * 同时供游戏内「我的战绩」预览界面与微信分享导出图共用，保证所见即所得，不含任何道具/复活奖励。
+ */
+export function drawScoreCardGraphic(
   ctx: CanvasRenderingContext2D,
   w: number,
   h: number,
@@ -934,47 +1000,239 @@ function drawScoreCard(
 ): void {
   const score = Math.max(0, Math.floor(card.score));
   const height = Math.max(0, Math.floor(card.height));
-  const gradient = ctx.createLinearGradient(0, 0, w, h);
-  gradient.addColorStop(0, '#2A1409');
-  gradient.addColorStop(1, '#7C2D12');
-  ctx.fillStyle = gradient;
+  const maxCombo = Math.max(0, Math.floor(card.maxCombo));
+  const accuracyPct = Math.max(0, Math.min(100, Math.floor(card.accuracyPct)));
+  const bestScore = Math.max(score, Math.floor(card.bestScore));
+  const alias = (card.alias || 'CHEF').replace(/[^0-9A-Za-z]/g, '').toUpperCase().slice(0, 4) || 'CHEF';
+  const rankBadge = getChefRankBadge(height, score);
+  const chefNum = Math.max(1, Math.floor(card.chefNumber ?? 1));
+  const serialStr = String(chefNum).padStart(7, '0');
+  const chefDays = Math.max(1, Math.floor(card.chefDays ?? 1));
+  const totalStages = Math.max(1, Math.floor(card.totalStages ?? 15));
+  const clearedStages = Math.max(0, Math.min(totalStages, Math.floor(card.clearedStages ?? 0)));
+  const totalFlavors = Math.max(1, Math.floor(card.totalFlavors ?? 10));
+  const unlockedFlavors = Math.max(0, Math.min(totalFlavors, Math.floor(card.unlockedFlavors ?? 0)));
+
+  ctx.save();
+
+  // 1. 烘焙深木外框 + 暖奶油执照底卡
+  const frameBg = ctx.createLinearGradient(0, 0, w, h);
+  frameBg.addColorStop(0, '#2B1105');
+  frameBg.addColorStop(1, '#4A1D0A');
+  ctx.fillStyle = frameBg;
   ctx.fillRect(0, 0, w, h);
 
-  ctx.strokeStyle = '#FDE047';
-  ctx.lineWidth = 6;
-  ctx.strokeRect(14, 14, w - 28, h - 28);
+  traceCardRoundRect(ctx, 8, 8, w - 16, h - 16, 18);
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = '#F59E0B';
+  ctx.stroke();
 
-  ctx.textAlign = 'center';
+  traceCardRoundRect(ctx, 14, 14, w - 28, h - 28, 14);
+  const cardBg = ctx.createLinearGradient(0, 14, 0, h - 14);
+  cardBg.addColorStop(0, '#FFFDF7');
+  cardBg.addColorStop(1, '#FEF3DC');
+  ctx.fillStyle = cardBg;
+  ctx.fill();
+
+  // 2. 顶部「主厨战绩卡」条幅
+  ctx.save();
+  traceCardRoundRect(ctx, 14, 14, w - 28, 44, 14);
+  ctx.clip();
+  const headerBg = ctx.createLinearGradient(14, 14, w - 14, 58);
+  headerBg.addColorStop(0, '#B45309');
+  headerBg.addColorStop(0.5, '#D97706');
+  headerBg.addColorStop(1, '#B45309');
+  ctx.fillStyle = headerBg;
+  ctx.fillRect(14, 14, w - 28, 44);
+  ctx.restore();
+
   ctx.textBaseline = 'middle';
-  ctx.fillStyle = '#FDE68A';
-  ctx.font = '700 24px system-ui, "PingFang SC", sans-serif';
-  ctx.fillText('再来一块披萨', w / 2, 62);
+  ctx.textAlign = 'center';
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = '#451A03';
+  ctx.font = '900 20px system-ui, "PingFang SC", sans-serif';
+  ctx.strokeText('主厨战绩卡', w / 2, 36);
+  ctx.fillStyle = '#FEF08A';
+  ctx.fillText('主厨战绩卡', w / 2, 36);
 
+  // 3. 编号副标题行：再来一块披萨 · 第 XXXXXXX 号
+  ctx.fillStyle = '#78350F';
+  ctx.font = '800 13px system-ui, "PingFang SC", sans-serif';
+  ctx.fillText(`再来一块披萨 · 第 ${serialStr} 号`, w / 2, 72);
+
+  // 4. 左侧披萨塔肖像框
+  traceCardRoundRect(ctx, 28, 86, 114, 118, 10);
+  const portraitBg = ctx.createLinearGradient(28, 86, 28, 204);
+  portraitBg.addColorStop(0, '#E0F2FE');
+  portraitBg.addColorStop(1, '#FDE68A');
+  ctx.fillStyle = portraitBg;
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = '#451A03';
+  ctx.stroke();
+
+  const towerCx = 85;
+  const platterY = 178;
+  ctx.fillStyle = '#94A3B8';
+  ctx.beginPath();
+  ctx.ellipse(towerCx, platterY, 36, 7.5, 0, 0, Math.PI * 2);
+  ctx.fill();
   ctx.fillStyle = '#FFFFFF';
-  ctx.font = '900 82px system-ui, sans-serif';
-  ctx.fillText(String(score), w / 2, 152);
+  ctx.beginPath();
+  ctx.ellipse(towerCx, platterY - 2, 30, 5, 0, 0, Math.PI * 2);
+  ctx.fill();
 
-  ctx.fillStyle = '#FDE047';
-  ctx.font = '800 22px system-ui, "PingFang SC", sans-serif';
-  ctx.fillText(`${height} 层 · ${String(card.modeName).slice(0, 10)}`, w / 2, 216);
+  const previewLayers = Math.max(2, Math.min(6, height || 3));
+  for (let i = 0; i < previewLayers; i++) {
+    const py = platterY - 9 - i * 12.5;
+    const px = towerCx + Math.sin(i * 1.15) * 3;
+    ctx.fillStyle = i % 2 === 0 ? '#D97706' : '#B45309';
+    ctx.beginPath();
+    ctx.ellipse(px, py + 2.5, 25, 6, 0, 0, Math.PI * 2);
+    ctx.fill();
 
-  ctx.fillStyle = '#FBBF24';
-  ctx.font = '700 18px system-ui, "PingFang SC", sans-serif';
-  ctx.fillText(
-    `最高连击 ${Math.max(0, Math.floor(card.maxCombo))} · 精准 ${Math.max(0, Math.floor(card.accuracyPct))}%`,
-    w / 2,
-    262,
-  );
+    ctx.fillStyle = '#FDE047';
+    ctx.beginPath();
+    ctx.ellipse(px, py, 23, 5.2, 0, 0, Math.PI * 2);
+    ctx.fill();
 
-  ctx.fillStyle = card.isNewBest ? '#34D399' : '#E2E8F0';
-  ctx.font = '700 17px system-ui, "PingFang SC", sans-serif';
-  ctx.fillText(
-    card.isNewBest ? '★ 刷新个人最高分 ★' : `个人最高 ${Math.max(0, Math.floor(card.bestScore))}`,
-    w / 2,
-    310,
-  );
+    ctx.fillStyle = '#DC2626';
+    ctx.beginPath();
+    ctx.arc(px - 8, py - 0.8, 2.2, 0, Math.PI * 2);
+    ctx.arc(px + 7, py + 0.8, 2.1, 0, Math.PI * 2);
+    ctx.arc(px + 1, py - 1.5, 1.9, 0, Math.PI * 2);
+    ctx.fill();
+  }
 
-  ctx.fillStyle = '#FDE68A';
-  ctx.font = '600 16px system-ui, "PingFang SC", sans-serif';
-  ctx.fillText('扫码/点击卡片 · 来挑战我的纪录', w / 2, 356);
+  traceCardRoundRect(ctx, 36, 188, 98, 13, 6.5);
+  ctx.fillStyle = 'rgba(69, 26, 3, 0.82)';
+  ctx.fill();
+  ctx.fillStyle = '#FEF08A';
+  ctx.font = '800 9.5px system-ui, "PingFang SC", sans-serif';
+  ctx.fillText(`CHEF · ${alias}`, towerCx, 194.5);
+
+  // 5. 右侧主厨档案表格（5行，带细分割线）
+  const modeLabel = String(card.modeName || '经典无尽');
+  const rows: Array<{ label: string; value: string; valueColor: string; bold?: boolean }> = [
+    { label: '主厨称号', value: rankBadge.title, valueColor: rankBadge.color, bold: true },
+    { label: '掌勺厨龄', value: `${chefDays} 天`, valueColor: '#292524' },
+    { label: '当前模式', value: modeLabel, valueColor: '#292524' },
+    { label: '已过关卡', value: `${clearedStages} / ${totalStages} 关`, valueColor: '#292524' },
+    { label: '风味图鉴', value: `${unlockedFlavors} / ${totalFlavors} 种`, valueColor: '#292524' },
+  ];
+  const tableX = 158;
+  const tableRight = 472;
+  const rowStep = 23.5;
+  rows.forEach((row, idx) => {
+    const ry = 97 + idx * rowStep;
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#78716C';
+    ctx.font = '700 12.5px system-ui, "PingFang SC", sans-serif';
+    ctx.fillText(row.label, tableX, ry);
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = row.valueColor;
+    ctx.font = `${row.bold ? '900' : '800'} 13px system-ui, "PingFang SC", sans-serif`;
+    const fittedVal = fitCardLabel(ctx, row.value, tableRight - tableX - 72);
+    ctx.fillText(fittedVal, tableRight, ry);
+
+    if (idx < rows.length - 1) {
+      ctx.strokeStyle = 'rgba(180, 83, 9, 0.16)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(tableX, ry + 11.5);
+      ctx.lineTo(tableRight, ry + 11.5);
+      ctx.stroke();
+    }
+  });
+
+  // 6. 倾斜红章（参照执照认证印章质感）
+  ctx.save();
+  ctx.translate(436, 178);
+  ctx.rotate(-0.24);
+  ctx.globalAlpha = 0.72;
+  ctx.strokeStyle = '#DC2626';
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.arc(0, 0, 27, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.arc(0, 0, 22, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.fillStyle = '#DC2626';
+  ctx.textAlign = 'center';
+  ctx.font = '800 9.5px system-ui, "PingFang SC", sans-serif';
+  ctx.fillText('主厨认证', 0, -7);
+  ctx.font = '900 11.5px system-ui, "PingFang SC", sans-serif';
+  ctx.fillText(rankBadge.stamp, 0, 8);
+  ctx.restore();
+
+  // 7. 中部核心总分与认证副标
+  ctx.textAlign = 'center';
+  const statusText =
+    typeof card.stars === 'number' && card.stars > 0
+      ? `${'★'.repeat(card.stars)}${'☆'.repeat(Math.max(0, 3 - card.stars))} 通关认证 · 个人最佳 ${bestScore}`
+      : card.isNewBest
+        ? '★ 刷新个人最高纪录 ★'
+        : `本局积分 · 个人最佳 ${bestScore}`;
+  ctx.fillStyle = card.isNewBest || (card.stars ?? 0) > 0 ? '#059669' : '#92400E';
+  ctx.font = '800 12.5px system-ui, "PingFang SC", sans-serif';
+  ctx.fillText(statusText, w / 2, 222);
+
+  ctx.font = '900 44px system-ui, sans-serif';
+  const scoreStr = String(score);
+  const scoreW = ctx.measureText(scoreStr).width;
+  ctx.fillStyle = '#DC2626';
+  ctx.fillText(scoreStr, w / 2 - 10, 255);
+  ctx.fillStyle = '#57534E';
+  ctx.font = '800 16px system-ui, "PingFang SC", sans-serif';
+  ctx.fillText('分', w / 2 + scoreW / 2 + 4, 261);
+
+  // 8. 底部三格彩框战绩指标
+  const stats = [
+    { label: '堆叠高度', value: `${height} 层`, border: '#EF4444', valueColor: '#DC2626' },
+    { label: '最高连击', value: `${maxCombo} 连`, border: '#38BDF8', valueColor: '#0284C7' },
+    { label: '落盘精准', value: `${accuracyPct}%`, border: '#A855F7', valueColor: '#7E22CE' },
+  ];
+  const statW = 138;
+  const statGap = 15;
+  const statStartX = (w - (statW * 3 + statGap * 2)) / 2;
+  const statY = 286;
+  stats.forEach((st, idx) => {
+    const sx = statStartX + idx * (statW + statGap);
+    traceCardRoundRect(ctx, sx, statY, statW, 60, 10);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = st.border;
+    ctx.stroke();
+
+    ctx.fillStyle = st.valueColor;
+    ctx.font = '900 22px system-ui, sans-serif';
+    ctx.fillText(st.value, sx + statW / 2, statY + 23);
+
+    ctx.fillStyle = '#57534E';
+    ctx.font = '700 12px system-ui, "PingFang SC", sans-serif';
+    ctx.fillText(st.label, sx + statW / 2, statY + 46);
+  });
+
+  // 9. 底部号召条
+  traceCardRoundRect(ctx, 28, 355, w - 56, 23, 11.5);
+  ctx.fillStyle = 'rgba(217, 119, 6, 0.14)';
+  ctx.fill();
+  ctx.fillStyle = '#78350F';
+  ctx.font = '800 11.5px system-ui, "PingFang SC", sans-serif';
+  ctx.fillText('你是哪种披萨主厨？来《再来一块披萨》切磋厨艺！', w / 2, 366.5);
+
+  ctx.restore();
+}
+
+function drawScoreCard(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  card: ScoreCardData,
+): void {
+  drawScoreCardGraphic(ctx, w, h, card);
 }

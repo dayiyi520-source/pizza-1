@@ -87,6 +87,9 @@ export class PizzaTowerGame {
           } else if (this.core.state === 'SUPPLY') {
             this.platform.playSound('click');
             this.core.closeSupply();
+          } else if (this.core.state === 'SCORE_CARD') {
+            this.platform.playSound('click');
+            this.core.closeScoreCard();
           } else if (this.core.state === 'CODE_INPUT') {
             if (this.core.previousState === 'LAB') this.core.state = 'LAB';
             else this.core.returnToTitle();

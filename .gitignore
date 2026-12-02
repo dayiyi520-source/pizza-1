@@ -18,3 +18,5 @@ wx/project.private.config.json
 
 # WorkBuddy 本地任务记忆（不属于游戏代码）
 .workbuddy/
+
+bun.lock*

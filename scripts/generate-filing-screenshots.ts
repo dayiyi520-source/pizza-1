@@ -203,7 +203,7 @@ const sampleEntries: LeaderboardEntry[] = [
   { id: '4', modeName: '第2关 · 双拼订单', challengeCode: 'STAGE-2', score: 1320, height: 18, maxCombo: 10, accuracyPct: 76, timestamp: Date.now() - 259_200_000 },
 ];
 core.leaderboard = sampleEntries;
-core.leaderboardTab = 'ALL';
+core.leaderboardTab = 'CLASSIC';
 core.state = 'LEADERBOARD';
 await save('scene-03-leaderboard.png');
 

@@ -1,18 +1,22 @@
 /**
  * CloudLeaderboard.ts
- * 云端排行榜（试运行版）：只服务「经典无尽」一个全服榜单。
+ * 云端排行榜：覆盖「闯关 / 经典 / 趣味」三大分类的全服榜单。
  *
  * 设计约束：
  * - 不做好友榜 / 群榜，不用 openDataContext，不读取头像昵称；
- * - 未配置云环境 ID 时返回 disabled，由 UI 明确提示「云端榜未开通」，绝不伪造数据；
+ * - 未配置云环境 ID 时返回 disabled，由 UI 明确提示并展示本地历史记录，绝不伪造云端数据；
  * - 网络失败返回 error，由 UI 提示重试，本地历史榜不受影响；
- * - 身份由云函数的 OPENID 决定，客户端只上报匿名代号与成绩。
+ * - 身份由云函数的 OPENID 决定，客户端只上报匿名代号、分类与成绩。
  */
 
 import { CLOUD_RANK_FUNCTION, CLOUD_RANK_TOP, WX_CLOUD_ENV } from './wxConfig';
 
+export type CloudRankCategory = 'STAGE' | 'CLASSIC' | 'CHALLENGE';
+
 export interface CloudRankEntry {
   rank: number;
+  category?: CloudRankCategory;
+  modeName?: string;
   alias: string;
   score: number;
   height: number;
@@ -25,6 +29,7 @@ export type CloudRankStatus = 'ok' | 'disabled' | 'error';
 
 export interface CloudRankResult {
   status: CloudRankStatus;
+  category: CloudRankCategory;
   entries: CloudRankEntry[];
   /** 我的名次（1 起）；未上榜为 null */
   myRank: number | null;
@@ -36,6 +41,8 @@ export interface CloudRankResult {
 }
 
 export interface CloudScorePayload {
+  category: CloudRankCategory;
+  modeName?: string;
   alias: string;
   score: number;
   height: number;
@@ -56,8 +63,8 @@ export interface CloudStorageLike {
 
 const CLOUD_ENV_PLACEHOLDER = 'REPLACE';
 
-function disabled(message: string): CloudRankResult {
-  return { status: 'disabled', entries: [], myRank: null, myBest: 0, total: 0, message };
+function disabled(category: CloudRankCategory, message: string): CloudRankResult {
+  return { status: 'disabled', category, entries: [], myRank: null, myBest: 0, total: 0, message };
 }
 
 /** 云端榜客户端。所有 wx 访问集中在这里，GameCore / GameRenderer 只拿结果。 */
@@ -93,13 +100,15 @@ export class CloudLeaderboard {
     return this.initOk;
   }
 
-  /** 上报一局无尽成绩（云函数按 OPENID 只保留个人最好成绩）。 */
+  /** 上报一局成绩（云函数按 OPENID + category 保留个人最好成绩）。 */
   public async submit(payload: CloudScorePayload): Promise<CloudSubmitResult> {
     if (!this.ensureInit()) {
       return { ok: false, message: this.isConfigured() ? '云服务不可用' : '云端榜未开通' };
     }
     const res = await this.call<{ ok?: boolean; rank?: number; message?: string }>({
       action: 'submit',
+      category: payload.category,
+      modeName: sanitizeModeName(payload.modeName),
       alias: sanitizeAlias(payload.alias),
       score: clampNumber(payload.score),
       height: clampNumber(payload.height),
@@ -116,25 +125,44 @@ export class CloudLeaderboard {
     };
   }
 
-  /** 拉取 Top N 与我的排名。 */
-  public async fetchTop(limit = CLOUD_RANK_TOP): Promise<CloudRankResult> {
+  /** 拉取指定分类的 Top N 与我的排名。 */
+  public async fetchTop(
+    category: CloudRankCategory = 'CLASSIC',
+    limit = CLOUD_RANK_TOP,
+  ): Promise<CloudRankResult> {
     if (!this.ensureInit()) {
-      return disabled(this.isConfigured() ? '云服务不可用，请稍后重试' : '云端榜未开通，请先配置云开发环境');
+      return disabled(
+        category,
+        this.isConfigured() ? '云服务不可用，请稍后重试' : '云端榜未开通，当前展示本地记录',
+      );
     }
     const res = await this.call<{
       entries?: unknown[];
       myRank?: number | null;
       myBest?: number;
       total?: number;
-    }>({ action: 'top', limit: Math.max(1, Math.min(50, Math.floor(limit))) });
+    }>({
+      action: 'top',
+      category,
+      limit: Math.max(1, Math.min(50, Math.floor(limit))),
+    });
     if (!res.ok || !res.data) {
-      return { status: 'error', entries: [], myRank: null, myBest: 0, total: 0, message: res.message };
+      return {
+        status: 'error',
+        category,
+        entries: [],
+        myRank: null,
+        myBest: 0,
+        total: 0,
+        message: res.message,
+      };
     }
     const entries = Array.isArray(res.data.entries)
-      ? res.data.entries.map((raw, idx) => normalizeEntry(raw, idx))
+      ? res.data.entries.map((raw, idx) => normalizeEntry(raw, idx, category))
       : [];
     return {
       status: 'ok',
+      category,
       entries,
       myRank: typeof res.data.myRank === 'number' ? res.data.myRank : null,
       myBest: typeof res.data.myBest === 'number' ? res.data.myBest : 0,
@@ -169,10 +197,16 @@ function sanitizeAlias(value: unknown): string {
   return raw || 'CHEF';
 }
 
-function normalizeEntry(raw: unknown, idx: number): CloudRankEntry {
+function sanitizeModeName(value: unknown): string {
+  return String(value ?? '').replace(/[\r\n\t]/g, ' ').trim().slice(0, 18);
+}
+
+function normalizeEntry(raw: unknown, idx: number, fallbackCategory: CloudRankCategory): CloudRankEntry {
   const item = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   return {
     rank: typeof item.rank === 'number' ? item.rank : idx + 1,
+    category: fallbackCategory,
+    modeName: sanitizeModeName(item.modeName) || undefined,
     alias: sanitizeAlias(item.alias),
     score: clampNumber(item.score),
     height: clampNumber(item.height),

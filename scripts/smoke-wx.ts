@@ -361,8 +361,33 @@ console.log('\n[1b] 返回主页清理残留');
   core.openLeaderboard();
   check(core.leaderboardTab === 'STAGE', '闯关模式打开风云榜默认选中「闯关」', core.leaderboardTab);
 
-  core.openLeaderboard('ALL');
-  check(core.leaderboardTab === 'ALL', '显式指定榜单页时保持指定值', core.leaderboardTab);
+  core.openLeaderboard('CHALLENGE');
+  check(core.leaderboardTab === 'CHALLENGE', '显式指定榜单页时保持指定值', core.leaderboardTab);
+
+  core.state = 'ROUND_SUMMARY';
+  core.openScoreCard();
+  renderer.render();
+  check((core.state as string) === 'SCORE_CARD', '打开我的战绩卡预览界面', core.state);
+  check(core.chefNumber > 0 && core.getChefDays() >= 1, '生成主厨入驻序号与厨龄', `${core.chefNumber}/${core.getChefDays()}`);
+  const stormCode = core.presets[2]?.code ?? '';
+  check(
+    core.normalizeModeName('工坊自定义', stormCode) === '暴风露台自定义',
+    '工坊自定义名称按模式解析为对应分类名',
+    core.normalizeModeName('工坊自定义', stormCode),
+  );
+  core.closeScoreCard();
+  check((core.state as string) === 'ROUND_SUMMARY', '关闭战绩卡返回原结算界面', core.state);
+
+  core.openDailyChallenge();
+  renderer.render();
+  check((core.state as string) === 'DAILY_CHALLENGE', '打开每日特色订单界面', core.state);
+  const info = core.getTodayChallengeInfo();
+  check(Boolean(info.title && info.targetHeight > 0), '生成今日特色主题订单', info.title);
+  core.startDailyChallenge();
+  check((core.state as string) === 'PLAYING' && core.activeModeName.startsWith('今日订单'), '启动今日特色挑战局', core.activeModeName);
+  const reward = core.claimDailyChallengeReward();
+  check(reward !== null, '每日挑战首次领取随机道具成功', String(reward));
+  core.closeDailyChallenge();
 
   adapter.destroy();
 }
@@ -487,7 +512,6 @@ const adStorage = {
     interstitial: string;
   };
   units.rewarded.revive = 'adunit-test-revive';
-  units.rewarded.double = 'adunit-test-double';
   units.rewarded.booster = 'adunit-test-booster';
   units.interstitial = 'adunit-test-interstitial';
 

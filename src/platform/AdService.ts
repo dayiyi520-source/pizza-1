@@ -17,7 +17,6 @@ export type AdResult = 'rewarded' | 'cancelled' | 'unavailable' | 'error';
 
 export type AdPlacement =
   | 'revive'
-  | 'double_score'
   | 'booster_shield'
   | 'booster_honey'
   | 'booster_glaze'
@@ -44,7 +43,6 @@ const STORAGE_KEY = 'pizza_ad_counters_v1';
 
 const PLACEMENT_TO_UNIT: Record<AdPlacement, RewardedUnitKey> = {
   revive: 'revive',
-  double_score: 'double',
   booster_shield: 'booster',
   booster_honey: 'booster',
   booster_glaze: 'booster',
@@ -263,7 +261,6 @@ export class AdService {
       isWeChat: this.isWeChat,
       unitConfigured: {
         revive: this.unitConfigured('revive'),
-        double: this.unitConfigured('double'),
         booster: this.unitConfigured('booster'),
       },
       interstitialConfigured: this.interstitialConfigured(),
@@ -278,7 +275,7 @@ export class AdService {
   // ------------------------------------------------------------ 微信广告实例
 
   private initWeChatAds(): void {
-    for (const unit of ['revive', 'double', 'booster'] as RewardedUnitKey[]) {
+    for (const unit of ['revive', 'booster'] as RewardedUnitKey[]) {
       if (this.unitConfigured(unit)) this.getRewardedAd(unit);
     }
     if (this.interstitialConfigured()) this.getInterstitialAd();
