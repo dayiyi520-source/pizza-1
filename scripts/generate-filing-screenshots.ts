@@ -196,16 +196,13 @@ for (const s of CAMPAIGN_STAGES.slice(0, 4)) {
 core.openStageSelect();
 await save('scene-02-stage-select.png');
 
-const sampleEntries: LeaderboardEntry[] = [
-  { id: '1', modeName: '经典无尽', challengeCode: 'CLASSIC', score: 2680, height: 32, maxCombo: 18, accuracyPct: 88, timestamp: Date.now() },
-  { id: '2', modeName: '经典无尽', challengeCode: 'CLASSIC', score: 2150, height: 27, maxCombo: 15, accuracyPct: 84, timestamp: Date.now() - 86_400_000 },
-  { id: '3', modeName: '经典无尽', challengeCode: 'CLASSIC', score: 1740, height: 22, maxCombo: 12, accuracyPct: 79, timestamp: Date.now() - 172_800_000 },
-  { id: '4', modeName: '第2关 · 双拼订单', challengeCode: 'STAGE-2', score: 1320, height: 18, maxCombo: 10, accuracyPct: 76, timestamp: Date.now() - 259_200_000 },
-];
-core.leaderboard = sampleEntries;
-core.leaderboardTab = 'CLASSIC';
-core.state = 'LEADERBOARD';
-await save('scene-03-leaderboard.png');
+core.openLab();
+await save('scene-03-workshop.png');
+
+core.unlockedFlavors = PIZZA_FLAVORS.map(() => true);
+core.catalogPage = 0;
+core.openCatalog();
+await save('scene-04-catalog.png');
 
 // ---------------------------------------------------------------------------
 // 3 张玩法截图
@@ -235,4 +232,4 @@ core.challengeTarget = { height: 12, score: 900 };
 core.state = 'GAME_OVER';
 await save('gameplay-03-result.png');
 
-console.log(`\n完成：6 张截图已写入 ${OUT_DIR}`);
+console.log(`\n完成：7 张截图已写入 ${OUT_DIR}`);
