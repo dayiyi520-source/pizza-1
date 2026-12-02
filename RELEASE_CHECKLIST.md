@@ -66,6 +66,10 @@ interstitial: 'adunit-REPLACE-INTERSTITIAL'
 - [ ] **首发数据从零开始**：使用新环境，或清空/删除 `pizza_rank_v1`（不迁移体验版数据）；
 - [ ] 真机打一局经典/闯关，确认三个 Tab、我的排名、闯关进度排序正常。
 
+> 常见报错 `-505005 FUNCTIONS_NOT_FOUND`：云函数 `pizzaRank` 没有部署到当前环境。
+> 处理：开发者工具里右键 `wx/cloudfunctions/pizzaRank` → 「上传并部署：云端安装依赖」，
+> 并确认右上角云开发环境是 `cloud1-d2gmxvb5tfc8af3d8`。
+
 ### 3. 微信后台基础配置
 
 - [ ] 游戏名称：**再来一块披萨**（与截图/备案/分享文案一致）；
