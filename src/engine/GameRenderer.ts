@@ -3572,7 +3572,7 @@ export class GameRenderer {
       ctx.textAlign = 'left';
       ctx.fillText('全服排名 / 玩家代号', listX + 16, listY + 22);
       ctx.textAlign = 'right';
-      ctx.fillText('高度 · 精准 · 总分', listX + listW - 16, listY + 22);
+      ctx.fillText(tab === 'STAGE' ? '关卡 · 星数 · 总分' : '高度 · 精准 · 总分', listX + listW - 16, listY + 22);
 
       const entries = rank.entries.slice(0, 7);
       ctx.textBaseline = 'middle';
@@ -3629,7 +3629,13 @@ export class GameRenderer {
           ctx.textAlign = 'right';
           ctx.font = '700 11px system-ui, sans-serif';
           ctx.fillStyle = '#CBD5E1';
-          ctx.fillText(`${item.height}层 · ${item.accuracyPct}%`, listX + listW - 84, rowY + 21);
+          ctx.fillText(
+            tab === 'STAGE'
+              ? `${item.maxStage ?? 0}关 · ★${item.totalStars ?? 0}`
+              : `${item.height}层 · ${item.accuracyPct}%`,
+            listX + listW - 92,
+            rowY + 21,
+          );
 
           ctx.font = '900 16px system-ui, sans-serif';
           ctx.fillStyle = '#FDE047';
@@ -3640,11 +3646,11 @@ export class GameRenderer {
       ctx.textAlign = 'center';
       ctx.font = '700 12px system-ui, "PingFang SC", sans-serif';
       ctx.fillStyle = '#A7F3D0';
-      ctx.fillText(
-        `我的全服排名 ${rank.myRank ? `#${rank.myRank}` : '未上榜'} · 个人最高 ${rank.myBest} · 共 ${rank.total} 人`,
-        cx,
-        listY + listH - 28,
-      );
+      const mySummary =
+        tab === 'STAGE'
+          ? `我的全服排名 ${rank.myRank ? `#${rank.myRank}` : '未上榜'} · 最高第 ${rank.myBestStage ?? 0} 关 / ★${rank.myBestStars ?? 0} · 共 ${rank.total} 人`
+          : `我的全服排名 ${rank.myRank ? `#${rank.myRank}` : '未上榜'} · 个人最高 ${rank.myBest} · 共 ${rank.total} 人`;
+      ctx.fillText(mySummary, cx, listY + listH - 28);
       return;
     }
 
@@ -3725,6 +3731,17 @@ export class GameRenderer {
         ctx.fillStyle = '#FDE047';
         ctx.fillText(String(item.score), listX + listW - 20, rowY + 22);
       });
+    }
+
+    if (!this.platform.cloudLeaderboardEnabled()) {
+      ctx.textAlign = 'center';
+      ctx.font = '700 11px system-ui, "PingFang SC", sans-serif';
+      ctx.fillStyle = '#94A3B8';
+      const localNote =
+        tab === 'STAGE'
+          ? `本地战绩 · 我的进度 第 ${this.core.getStageProgressSummary().maxStage} 关 / ★${this.core.getStageProgressSummary().totalStars}`
+          : '本地战绩 · 云端榜未开通';
+      ctx.fillText(localNote, cx, listY + listH - 26);
     }
 
     if (rank?.status === 'error') {
@@ -3970,6 +3987,8 @@ export class GameRenderer {
       totalStages: CAMPAIGN_STAGES.length,
       unlockedFlavors: this.core.getUnlockedFlavorCount(),
       totalFlavors: PIZZA_FLAVORS.length,
+      // 用当前对局物理参数生成可解码挑战码，好友点开成绩卡进入同参数挑战局
+      challengeCode: this.core.encodeChallengeCode(this.core.activeConfig),
     };
   }
 

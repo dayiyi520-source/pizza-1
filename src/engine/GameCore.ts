@@ -553,6 +553,8 @@ export class GameCore {
   public chefJoinedAt = Date.now();
   /** 今日订单签到领奖与连续完成状态 */
   public dailyState = { date: '', claimed: false, streakDays: 1, lastCompletedDate: '' };
+  /** 本局每日挑战固定信息：跨天结算仍按开局那天的目标判定，不被新一天主题覆盖。 */
+  private dailyRun: { dateKey: string; targetHeight: number } | null = null;
 
   public codeInputBuffer = 'PZ-';
   public codeInputError = '';
@@ -678,7 +680,15 @@ export class GameCore {
     if (rawRecords) {
       try {
         const parsed = JSON.parse(rawRecords) as LeaderboardEntry[];
-        if (Array.isArray(parsed)) this.leaderboard = parsed;
+        if (Array.isArray(parsed)) {
+          // 兼容旧存档：按分类裁剪并修复缺失字段
+          // 今日订单只作为任务，不进入任何玩家榜单（旧存档里的历史订单记录也一并过滤）
+          this.leaderboard = this.trimLeaderboardByCategory(
+            parsed
+              .filter((e) => !String(e?.modeName ?? '').startsWith('今日订单'))
+              .map((e) => ({ ...e, challengeCode: String(e?.challengeCode ?? '') })),
+          );
+        }
       } catch {
         this.leaderboard = [];
       }
@@ -873,6 +883,26 @@ export class GameCore {
     const m = `${d.getMonth() + 1}`.padStart(2, '0');
     const day = `${d.getDate()}`.padStart(2, '0');
     return `${d.getFullYear()}-${m}-${day}`;
+  }
+
+  /**
+   * 跨天时刷新每日状态：重置当天领取标记，并按上次完成日计算连续天数是否延续。
+   * 在打开每日挑战页、开局、结算等入口调用，避免应用常驻时一直停留在昨天的状态。
+   */
+  public ensureDailyStateDate(): void {
+    const today = this.todayKey();
+    if (this.dailyState.date === today) return;
+    const lastComp = this.dailyState.lastCompletedDate || '';
+    const streak = Math.max(1, Number(this.dailyState.streakDays) || 1);
+    const yest = this.yesterdayKey();
+    const activeStreak = lastComp === yest || lastComp === today ? streak : 0;
+    this.dailyState = {
+      date: today,
+      claimed: false,
+      streakDays: activeStreak,
+      lastCompletedDate: lastComp,
+    };
+    this.platform.saveData(STORAGE_DAILY_STATE_KEY, JSON.stringify(this.dailyState));
   }
 
   private yesterdayKey(): string {
@@ -1382,7 +1412,6 @@ export class GameCore {
     this.activeModeName = modeName;
     this.activeChallengeCode = code;
     this.isTestingLabChallenge = fromLab;
-    if (!fromLab) this.challengeTarget = null;
     this.resetRunState();
     this.state = 'PLAYING';
     this.platform.noteRunStarted();
@@ -1572,6 +1601,7 @@ export class GameCore {
   }
 
   public openDailyChallenge(): void {
+    this.ensureDailyStateDate();
     this.previousState = this.state;
     this.state = 'DAILY_CHALLENGE';
   }
@@ -1581,34 +1611,40 @@ export class GameCore {
   }
 
   public startDailyChallenge(): void {
+    this.ensureDailyStateDate();
     const info = this.getTodayChallengeInfo();
+    // 固定本局日期与目标，跨天后结算仍按这一天判定
+    this.dailyRun = { dateKey: info.dateKey, targetHeight: info.targetHeight };
     this.activeConfig = { ...info.config };
     this.activeModeName = `今日订单 · ${info.title}`;
     this.activeChallengeCode = info.code;
     this.activeStage = null;
     this.isTestingLabChallenge = false;
-    this.challengeTarget = { height: info.targetHeight, score: 0 };
     this.resetRunState();
+    // resetRunState 会清空挑战目标，每日挑战目标需在之后重新设置
+    this.challengeTarget = { height: info.targetHeight, score: 0 };
     this.state = 'PLAYING';
     this.platform.noteRunStarted();
   }
 
   public claimDailyChallengeReward(): BoosterType | null {
-    const today = this.todayKey();
-    if (this.dailyState.date !== today) {
-      this.dailyState = {
-        date: today,
-        claimed: false,
-        streakDays: this.dailyState.streakDays || 1,
-        lastCompletedDate: this.dailyState.lastCompletedDate || '',
-      };
-    }
+    this.ensureDailyStateDate();
     if (this.dailyState.claimed) return null;
     const types: BoosterType[] = ['shield', 'honey', 'glaze', 'magnet'];
     const chosen = types[Math.floor(Math.random() * types.length)];
     this.boosters[chosen] = Math.min(MAX_BOOSTER_STOCK, this.boosters[chosen] + 1);
     this.saveBoosters();
-    this.dailyState.claimed = true;
+
+    // 连续天数：上次完成是昨天则 +1，断签则从 1 重新开始
+    const today = this.todayKey();
+    const yest = this.yesterdayKey();
+    const prevStreak = Math.max(1, Number(this.dailyState.streakDays) || 1);
+    this.dailyState = {
+      date: today,
+      claimed: true,
+      streakDays: this.dailyState.lastCompletedDate === yest ? prevStreak + 1 : 1,
+      lastCompletedDate: today,
+    };
     this.platform.saveData(STORAGE_DAILY_STATE_KEY, JSON.stringify(this.dailyState));
     return chosen;
   }
@@ -1846,6 +1882,8 @@ export class GameCore {
   }
 
   public resetRunState(): void {
+    // 每局统一清空上一局的好友挑战目标，避免串到工坊/闯关等非挑战模式
+    this.challengeTarget = null;
     this.score = 0;
     this.combo = 0;
     this.maxCombo = 0;
@@ -2931,7 +2969,36 @@ export class GameCore {
     }
   }
 
+  /** 每条记录归属的分类（与 getFilteredLeaderboard 的分页口径一致）。 */
+  private getEntryCategory(code: string): LeaderboardTab {
+    if (code.startsWith('STAGE-')) return 'STAGE';
+    if (code === 'CLASSIC') return 'CLASSIC';
+    return 'CHALLENGE';
+  }
+
+  /** 每个分类各保留 Top 20（总计最多 60 条），避免单一分类刷屏挤掉其他分类。 */
+  private trimLeaderboardByCategory(list: LeaderboardEntry[]): LeaderboardEntry[] {
+    const buckets: Record<LeaderboardTab, LeaderboardEntry[]> = {
+      STAGE: [],
+      CLASSIC: [],
+      CHALLENGE: [],
+    };
+    for (const entry of list) {
+      const code = String(entry?.challengeCode ?? '');
+      buckets[this.getEntryCategory(code)].push(entry);
+    }
+    const kept: LeaderboardEntry[] = [];
+    for (const tab of ['STAGE', 'CLASSIC', 'CHALLENGE'] as LeaderboardTab[]) {
+      buckets[tab].sort((a, b) => b.score - a.score || b.height - a.height);
+      kept.push(...buckets[tab].slice(0, 20));
+    }
+    kept.sort((a, b) => b.score - a.score || b.height - a.height);
+    return kept;
+  }
+
   private recordLeaderboardEntry(): void {
+    // 今日订单是系统分发的任务，不参与玩家主动挑战榜（本地与云端都不记）
+    if (this.activeModeName.startsWith('今日订单')) return;
     if (this.stack.length <= 0 && this.score <= 0) return;
 
     const accuracyPct =
@@ -2949,10 +3016,8 @@ export class GameCore {
     };
     this.leaderboard.push(entry);
     this.lastRecordedEntryId = entryId;
-    this.leaderboard.sort((a, b) => b.score - a.score || b.height - a.height);
-    if (this.leaderboard.length > 60) {
-      this.leaderboard = this.leaderboard.slice(0, 60);
-    }
+    // 按分类各保留 Top 20，避免高分经典局把闯关/趣味记录挤掉
+    this.leaderboard = this.trimLeaderboardByCategory(this.leaderboard);
     this.recomputeBestScore();
     this.platform.saveData(STORAGE_RECORDS_KEY, JSON.stringify(this.leaderboard));
     this.submitCloudScore();
@@ -2964,10 +3029,24 @@ export class GameCore {
     return 'CHALLENGE';
   }
 
+  /** 闯关进度摘要：最高已通关关卡 + 总星数（用于云端闯关榜排序）。 */
+  public getStageProgressSummary(): { maxStage: number; totalStars: number } {
+    let maxStage = 0;
+    let totalStars = 0;
+    for (const stage of CAMPAIGN_STAGES) {
+      const progress = this.stageProgress[stage.id];
+      if (!progress) continue;
+      totalStars += Math.max(0, Math.min(3, Number(progress.stars) || 0));
+      if (progress.stars > 0 && stage.id > maxStage) maxStage = stage.id;
+    }
+    return { maxStage, totalStars };
+  }
+
   /** 将当前模式成绩上报到云端对应分类榜（闯关 / 经典 / 趣味）。 */
   private submitCloudScore(): void {
     if (!this.platform.cloudLeaderboardEnabled()) return;
     const category = this.getCurrentCloudCategory();
+    const progress = this.getStageProgressSummary();
     void this.platform
       .cloudSubmitScore({
         category,
@@ -2977,6 +3056,8 @@ export class GameCore {
         height: this.stack.length,
         maxCombo: this.maxCombo,
         accuracyPct: this.getAccuracyPct(),
+        maxStage: category === 'STAGE' ? progress.maxStage : 0,
+        totalStars: category === 'STAGE' ? progress.totalStars : 0,
       })
       .then((res) => {
         if (res.ok && this.state === 'LEADERBOARD' && this.leaderboardTab === category) {
@@ -3012,8 +3093,9 @@ export class GameCore {
     this.completedRunsCount += 1;
 
     if (this.activeModeName.startsWith('今日订单') && !this.dailyState.claimed) {
-      const info = this.getTodayChallengeInfo();
-      if (this.stack.length >= info.targetHeight || this.score >= 500) {
+      // 用开局时固定的目标判定，避免跨天后被新一天的主题目标覆盖
+      const targetHeight = this.dailyRun?.targetHeight ?? this.getTodayChallengeInfo().targetHeight;
+      if (this.stack.length >= targetHeight || this.score >= 500) {
         const item = this.claimDailyChallengeReward();
         if (item) {
           const itemNames: Record<BoosterType, string> = {

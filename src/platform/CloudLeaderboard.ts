@@ -21,6 +21,9 @@ export interface CloudRankEntry {
   score: number;
   height: number;
   accuracyPct: number;
+  /** 闯关榜：最高通关关卡 / 总星数 */
+  maxStage?: number;
+  totalStars?: number;
   isMe?: boolean;
   timestamp?: number;
 }
@@ -33,8 +36,11 @@ export interface CloudRankResult {
   entries: CloudRankEntry[];
   /** 我的名次（1 起）；未上榜为 null */
   myRank: number | null;
-  /** 我的历史最好成绩 */
+  /** 我的历史最好成绩（闯关榜为最高单局分） */
   myBest: number;
+  /** 闯关榜：我的最高通关关卡 / 总星数 */
+  myBestStage?: number;
+  myBestStars?: number;
   /** 参与排名的总人数 */
   total: number;
   message?: string;
@@ -48,6 +54,9 @@ export interface CloudScorePayload {
   height: number;
   maxCombo: number;
   accuracyPct: number;
+  /** 仅闯关榜使用：最高通关关卡 / 总星数 */
+  maxStage?: number;
+  totalStars?: number;
 }
 
 export interface CloudSubmitResult {
@@ -114,6 +123,8 @@ export class CloudLeaderboard {
       height: clampNumber(payload.height),
       maxCombo: clampNumber(payload.maxCombo),
       accuracyPct: clampNumber(payload.accuracyPct),
+      maxStage: clampNumber(payload.maxStage),
+      totalStars: clampNumber(payload.totalStars),
     });
     if (!res.ok || !res.data) {
       return { ok: false, message: res.message };
@@ -141,6 +152,8 @@ export class CloudLeaderboard {
       myRank?: number | null;
       myBest?: number;
       total?: number;
+      myBestStage?: number;
+      myBestStars?: number;
     }>({
       action: 'top',
       category,
@@ -166,6 +179,8 @@ export class CloudLeaderboard {
       entries,
       myRank: typeof res.data.myRank === 'number' ? res.data.myRank : null,
       myBest: typeof res.data.myBest === 'number' ? res.data.myBest : 0,
+      myBestStage: typeof res.data.myBestStage === 'number' ? res.data.myBestStage : 0,
+      myBestStars: typeof res.data.myBestStars === 'number' ? res.data.myBestStars : 0,
       total: typeof res.data.total === 'number' ? res.data.total : entries.length,
     };
   }
@@ -211,6 +226,8 @@ function normalizeEntry(raw: unknown, idx: number, fallbackCategory: CloudRankCa
     score: clampNumber(item.score),
     height: clampNumber(item.height),
     accuracyPct: clampNumber(item.accuracyPct),
+    maxStage: clampNumber(item.maxStage),
+    totalStars: clampNumber(item.totalStars),
     isMe: Boolean(item.isMe),
     timestamp: typeof item.timestamp === 'number' ? item.timestamp : undefined,
   };

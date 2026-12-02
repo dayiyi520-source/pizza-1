@@ -355,7 +355,7 @@ console.log('\n[1b] 返回主页清理残留');
 
   core.startClassicGame();
   core.openLeaderboard();
-  check(core.leaderboardTab === 'CLOUD', '经典无尽打开风云榜默认选中「云端」', core.leaderboardTab);
+  check(core.leaderboardTab === 'CLASSIC', '经典无尽打开风云榜默认选中「经典」', core.leaderboardTab);
 
   core.startStage(CAMPAIGN_STAGES[0]);
   core.openLeaderboard();
@@ -387,7 +387,82 @@ console.log('\n[1b] 返回主页清理残留');
   check((core.state as string) === 'PLAYING' && core.activeModeName.startsWith('今日订单'), '启动今日特色挑战局', core.activeModeName);
   const reward = core.claimDailyChallengeReward();
   check(reward !== null, '每日挑战首次领取随机道具成功', String(reward));
+  check(
+    core.dailyState.claimed && Boolean(core.dailyState.lastCompletedDate),
+    '领奖后写入完成日期（连续天数可累计）',
+    JSON.stringify(core.dailyState),
+  );
+  check(core.dailyState.streakDays >= 1, '领奖后连续天数至少为 1', String(core.dailyState.streakDays));
+  check(
+    core.claimDailyChallengeReward() === null,
+    '同一天重复领奖被拒绝（幂等）',
+  );
   core.closeDailyChallenge();
+
+  // challengeTarget 串场：每日挑战目标不应残留到工坊试玩
+  core.startDailyChallenge();
+  check((core.challengeTarget?.height ?? 0) > 0, '每日挑战局带有目标高度');
+  core.startChallengeGame(core.presets[0].config, '工坊试玩', 'PZ-TEST', true);
+  check(core.challengeTarget === null, '工坊试玩清空上一局挑战目标（不串场）');
+  const validCode = core.encodeChallengeCode({ gravity: 1.2, wobbleSpeed: 2, wobbleRange: 100, friction: 1, bounciness: 0.2 });
+  core.applyChallengeCode(validCode, { height: 9, score: 700 });
+  check(
+    core.challengeTarget?.height === 9 && core.challengeTarget?.score === 700,
+    '好友挑战正确设置目标（reset 后重新写入）',
+  );
+  core.returnToTitle();
+  check(core.challengeTarget === null, '返回主页清空挑战目标');
+
+  // 本地榜按分类保留：高分经典局不应挤掉闯关/趣味成绩
+  const largeBoard = Array.from({ length: 100 }, (_, i) => ({
+    id: `c${i}`,
+    modeName: '经典无尽',
+    challengeCode: 'CLASSIC',
+    score: 5000 - i,
+    height: 50 - i,
+    maxCombo: 10,
+    accuracyPct: 80,
+    timestamp: Date.now(),
+  }));
+  largeBoard.push({
+    id: 'stage-low', modeName: '主厨闯关', challengeCode: 'STAGE-1', score: 100, height: 6, maxCombo: 3, accuracyPct: 60, timestamp: Date.now(),
+  });
+  largeBoard.push({
+    id: 'lab-low', modeName: '趣味挑战', challengeCode: 'PZ-ABC', score: 90, height: 5, maxCombo: 2, accuracyPct: 55, timestamp: Date.now(),
+  });
+  adapter.saveData('pizza_tower_records_v2', JSON.stringify(largeBoard));
+  const reloaded = new GameCore(adapter);
+  reloaded.leaderboardTab = 'STAGE';
+  const stageKept = reloaded.getFilteredLeaderboard().some((e) => e.id === 'stage-low');
+  reloaded.leaderboardTab = 'CHALLENGE';
+  const labKept = reloaded.getFilteredLeaderboard().some((e) => e.id === 'lab-low');
+  check(stageKept && labKept, '高分经典局不会挤掉闯关/趣味成绩（分类各保留 Top20）');
+
+  // 闯关进度摘要（云端闯关榜排序依据）
+  core.stageProgress[1] = { unlocked: true, stars: 3, bestScore: 300, bestHeight: 6 };
+  core.stageProgress[2] = { unlocked: true, stars: 2, bestScore: 250, bestHeight: 7 };
+  core.stageProgress[3] = { unlocked: false, stars: 0, bestScore: 0, bestHeight: 0 };
+  const summary = core.getStageProgressSummary();
+  check(
+    summary.maxStage === 2 && summary.totalStars === 5,
+    '闯关进度摘要：最高通关关卡 + 总星数',
+    JSON.stringify(summary),
+  );
+
+  // 今日订单不参与本地榜（旧存档里也应被过滤）
+  adapter.saveData(
+    'pizza_tower_records_v2',
+    JSON.stringify([
+      { id: 'daily-order', modeName: '今日订单 · 深夜加急风暴', challengeCode: 'PZ-DAILY', score: 999, height: 9, maxCombo: 1, accuracyPct: 80, timestamp: Date.now() },
+      { id: 'classic-ok', modeName: '经典无尽', challengeCode: 'CLASSIC', score: 10, height: 2, maxCombo: 1, accuracyPct: 50, timestamp: Date.now() },
+    ]),
+  );
+  const reloadedDaily = new GameCore(adapter);
+  check(
+    !reloadedDaily.leaderboard.some((e) => e.id === 'daily-order') &&
+      reloadedDaily.leaderboard.some((e) => e.id === 'classic-ok'),
+    '今日订单不进入任何玩家榜单',
+  );
 
   adapter.destroy();
 }
@@ -454,6 +529,7 @@ console.log('\n[2] 挑战码分享 / 成绩卡 / 深链启动');
     modeName: '经典无尽',
     isNewBest: true,
     bestScore: 1234,
+    challengeCode: 'PZ-ABC123',
   });
   const cardShared = shared as { title?: string; query?: string; imageUrl?: string } | null;
   check(cardOk && cardShared?.imageUrl === 'wxfile://pizza-score-card.png', '成绩卡生成 5:4 分享图');
@@ -464,6 +540,10 @@ console.log('\n[2] 挑战码分享 / 成绩卡 / 深链启动');
   check(
     Boolean(cardShared?.query?.startsWith('from=score') && !cardShared.query.includes('revive')),
     '成绩卡不带道具/复活奖励参数',
+  );
+  check(
+    Boolean(cardShared?.query?.includes('code=PZ-ABC123')),
+    '成绩卡深链携带 code（好友点开进入同参数挑战局）',
   );
 
   // 热启动：后台被分享卡片唤起

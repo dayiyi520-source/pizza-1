@@ -103,6 +103,8 @@ export interface ScoreCardData {
   totalStages?: number;
   unlockedFlavors?: number;
   totalFlavors?: number;
+  /** 成绩卡携带的可解码挑战码（由当前对局参数生成），好友点开可进入同参数挑战局。 */
+  challengeCode?: string;
 }
 
 /** 从分享卡片带过来的挑战信息。 */
@@ -690,9 +692,12 @@ export class PlatformAdapter implements IPlatformAdapter {
     const title = `我在《再来一块披萨》叠了 ${Math.max(0, Math.floor(card.height))} 层，拿下 ${Math.max(0, Math.floor(card.score))} 分！来挑战？`;
     const query = [
       `from=score`,
+      card.challengeCode ? `code=${encodeURIComponent(card.challengeCode)}` : '',
       `h=${Math.max(0, Math.floor(card.height))}`,
       `s=${Math.max(0, Math.floor(card.score))}`,
-    ].join('&');
+    ]
+      .filter(Boolean)
+      .join('&');
 
     let imageUrl: string | undefined;
     if (this.isWeChat && typeof wx !== 'undefined') {
