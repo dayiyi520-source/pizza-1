@@ -69,6 +69,12 @@ interstitial: 'adunit-REPLACE-INTERSTITIAL'
 > 常见报错 `-505005 FUNCTIONS_NOT_FOUND`：云函数 `pizzaRank` 没有部署到当前环境。
 > 处理：开发者工具里右键 `wx/cloudfunctions/pizzaRank` → 「上传并部署：云端安装依赖」，
 > 并确认右上角云开发环境是 `cloud1-d2gmxvb5tfc8af3d8`。
+>
+> 如果上传时报「请在编辑器云函数根目录（cloudfunctionRoot）选择一个云环境」：
+> 1. 先点工具栏「云开发」打开云开发面板；
+> 2. 在文件树里**右键 `cloudfunctions` 根目录**（不是 `pizzaRank`）→ 「选择云环境」/「切换云环境」；
+> 3. 选 `cloud1-d2gmxvb5tfc8af3d8`，再右键 `pizzaRank` → 上传并部署；
+> 4. 环境列表为空时，说明当前 AppID 还没有开通云开发，需要先在「云开发」面板开通/新建环境。
 
 ### 3. 微信后台基础配置
 
