@@ -1,7 +1,8 @@
 {
-  "description": "谁动了我的披萨 · 微信小游戏（IAA）",
+  "description": "再来一块披萨 · 微信小游戏（IAA）",
   "appid": "wx6ef46c382d5f20a4",
   "compileType": "game",
+  "cloudfunctionRoot": "cloudfunctions/",
   "projectname": "pizza-tower-drop",
   "libVersion": "latest",
   "setting": {

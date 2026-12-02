@@ -22,6 +22,7 @@ import {
   DEFAULT_PHYSICS,
   GameCore,
   GlazeRing,
+  LeaderboardTab,
   MAX_BOOSTER_STOCK,
   FREE_DAILY_BOOSTERS,
   BOOSTER_AD_DAILY_CAP,
@@ -1261,7 +1262,7 @@ export class GameRenderer {
 
     drawOutlinedText(
       ctx,
-      '谁动了我的披萨',
+      '再来一块披萨',
       cx,
       cardY + 72,
       '900 29px system-ui, "PingFang SC", sans-serif',
@@ -2496,6 +2497,23 @@ export class GameRenderer {
       },
     });
 
+    btnY += 52;
+    this.ui.drawButton(ctx, {
+      id: 'rs_share_card',
+      rect: { x: mx + 22, y: btnY, w: mw - 44, h: 44 },
+      label: '晒成绩卡 · 分享给好友/群',
+      bgTop: '#A78BFA',
+      bgBottom: '#7C3AED',
+      lipColor: '#4C1D95',
+      outlineColor: '#EDE9FE',
+      fontSize: 13,
+      radius: 14,
+      onClick: () => {
+        this.platform.playSound('click');
+        this.shareScoreCard();
+      },
+    });
+
     ctx.restore();
   }
 
@@ -3181,9 +3199,11 @@ export class GameRenderer {
       radius: 12,
       onClick: () => {
         this.platform.playSound('click');
-        void this.platform.shareChallenge(code, this.core.stack.length || undefined).then((ok) => {
-          this.core.showToast(ok ? `已发起分享：${code}` : `挑战码：${code}（截图发给好友）`);
-        });
+        void this.platform
+          .shareChallenge(code, this.core.stack.length || undefined, this.core.score || undefined)
+          .then((ok) => {
+            this.core.showToast(ok ? `已发起挑战：${code}` : `挑战码：${code}（截图发给好友）`);
+          });
       },
     });
 
@@ -3416,7 +3436,7 @@ export class GameRenderer {
 
     drawOutlinedText(
       ctx,
-      '披萨大师风云榜',
+      '再来一块披萨 · 风云榜',
       cx + 16,
       48,
       '900 20px system-ui, "PingFang SC", sans-serif',
@@ -3425,15 +3445,16 @@ export class GameRenderer {
       4,
     );
 
-    const tabs: Array<{ id: 'ALL' | 'STAGE' | 'CLASSIC' | 'CHALLENGE'; label: string }> = [
+    const tabs: Array<{ id: LeaderboardTab; label: string }> = [
+      { id: 'CLOUD', label: '云端' },
       { id: 'ALL', label: '全部' },
       { id: 'STAGE', label: '闯关' },
       { id: 'CLASSIC', label: '经典' },
       { id: 'CHALLENGE', label: '趣味' },
     ];
-    const tabW = 79;
-    const tabGap = 7;
-    const tabStartX = (w - (tabW * 4 + tabGap * 3)) / 2;
+    const tabW = 63;
+    const tabGap = 6;
+    const tabStartX = (w - (tabW * tabs.length + tabGap * (tabs.length - 1))) / 2;
 
     tabs.forEach((t, idx) => {
       const active = this.core.leaderboardTab === t.id;
@@ -3466,6 +3487,39 @@ export class GameRenderer {
     ctx.strokeStyle = '#92400E';
     ctx.stroke();
 
+    if (this.core.leaderboardTab === 'CLOUD') {
+      this.drawCloudRankRows(ctx, listX, listY, listW, listH, cx);
+    } else {
+      this.drawLocalRankRows(ctx, listX, listY, listW, listH, cx);
+    }
+
+    this.ui.drawButton(ctx, {
+      id: 'rank_play_now',
+      rect: { x: 46, y: 602, w: w - 92, h: 50 },
+      label: '立即开局冲击榜首',
+      bgTop: '#FB923C',
+      bgBottom: '#EA580C',
+      lipColor: '#9A3412',
+      fontSize: 16,
+      radius: 15,
+      onClick: () => {
+        this.platform.playSound('click');
+        this.core.startClassicGame();
+      },
+    });
+
+    ctx.restore();
+  }
+
+  /** 本地历史战绩（全部/闯关/经典/趣味）。 */
+  private drawLocalRankRows(
+    ctx: CanvasRenderingContext2D,
+    listX: number,
+    listY: number,
+    listW: number,
+    listH: number,
+    cx: number,
+  ): void {
     const entries = this.core.getFilteredLeaderboard().slice(0, 8);
 
     if (entries.length === 0) {
@@ -3545,23 +3599,128 @@ export class GameRenderer {
         ctx.fillText(String(item.score), listX + listW - 20, rowY + 21);
       });
     }
+  }
 
-    this.ui.drawButton(ctx, {
-      id: 'rank_play_now',
-      rect: { x: 46, y: 602, w: w - 92, h: 50 },
-      label: '立即开局冲击榜首',
-      bgTop: '#FB923C',
-      bgBottom: '#EA580C',
-      lipColor: '#9A3412',
-      fontSize: 16,
-      radius: 15,
-      onClick: () => {
-        this.platform.playSound('click');
-        this.core.startClassicGame();
-      },
-    });
+  /** 云端无尽榜（单一全服榜）。未配置/失败时明确提示，不伪造数据。 */
+  private drawCloudRankRows(
+    ctx: CanvasRenderingContext2D,
+    listX: number,
+    listY: number,
+    listW: number,
+    listH: number,
+    cx: number,
+  ): void {
+    const rank = this.core.cloudRank;
+    const loading = this.core.cloudRankLoading;
 
-    ctx.restore();
+    if (!rank || rank.status === 'disabled' || rank.status === 'error') {
+      drawOutlinedText(
+        ctx,
+        rank?.status === 'error' ? '云端榜加载失败' : '云端榜未开通',
+        cx,
+        listY + 150,
+        '900 18px system-ui, "PingFang SC", sans-serif',
+        '#FDE68A',
+        '#1A0A03',
+        3,
+      );
+      ctx.font = '600 12px system-ui, "PingFang SC", sans-serif';
+      ctx.fillStyle = '#D6D3D1';
+      ctx.textAlign = 'center';
+      ctx.fillText(
+        rank?.status === 'error'
+          ? rank.message ?? '请检查网络后重试'
+          : '配置云开发环境并部署 pizzaRank 云函数后即可试运行',
+        cx,
+        listY + 188,
+      );
+      ctx.fillText('本地历史战绩仍可在「全部」页查看', cx, listY + 214);
+      this.ui.drawButton(ctx, {
+        id: 'cloud_local_rank',
+        rect: { x: cx - 92, y: listY + 240, w: 184, h: 44 },
+        label: '查看本地战绩',
+        bgTop: '#64748B',
+        bgBottom: '#334155',
+        lipColor: '#1E293B',
+        fontSize: 13,
+        radius: 12,
+        onClick: () => {
+          this.platform.playSound('click');
+          this.core.leaderboardTab = 'ALL';
+        },
+      });
+      if (rank?.status === 'error') {
+        this.ui.drawButton(ctx, {
+          id: 'cloud_retry',
+          rect: { x: cx - 92, y: listY + 292, w: 184, h: 44 },
+          label: loading ? '加载中…' : '重试加载云端榜',
+          bgTop: '#FB923C',
+          bgBottom: '#EA580C',
+          lipColor: '#9A3412',
+          fontSize: 13,
+          radius: 12,
+          onClick: () => {
+            this.platform.playSound('click');
+            void this.core.refreshCloudRank();
+          },
+        });
+      }
+      return;
+    }
+
+    ctx.font = '800 11px system-ui, "PingFang SC", sans-serif';
+    ctx.fillStyle = '#F59E0B';
+    ctx.textAlign = 'left';
+    ctx.fillText('云端名次 / 主厨代号', listX + 16, listY + 22);
+    ctx.textAlign = 'right';
+    ctx.fillText('层数 · 精准 · 总分', listX + listW - 16, listY + 22);
+
+    const entries = rank.entries.slice(0, 8);
+    ctx.textBaseline = 'middle';
+    if (entries.length === 0) {
+      ctx.font = '700 13px system-ui, "PingFang SC", sans-serif';
+      ctx.fillStyle = '#FDE68A';
+      ctx.textAlign = 'center';
+      ctx.fillText('云端榜暂无成绩，完成一局无尽即可上榜', cx, listY + 150);
+    } else {
+      entries.forEach((item, idx) => {
+        const rowY = listY + 38 + idx * 43;
+        roundRectPath(ctx, listX + 10, rowY, listW - 20, 38, 10);
+        ctx.fillStyle = item.isMe
+          ? 'rgba(52, 211, 153, 0.22)'
+          : idx === 0
+            ? 'rgba(245, 158, 11, 0.18)'
+            : 'rgba(255, 255, 255, 0.04)';
+        ctx.fill();
+        const rankColors = ['#FDE047', '#E2E8F0', '#FDBA74'];
+        ctx.font = '900 15px system-ui, sans-serif';
+        ctx.textAlign = 'left';
+        ctx.fillStyle = rankColors[idx] ?? '#94A3B8';
+        ctx.fillText(`#${item.rank}`, listX + 20, rowY + 20);
+        ctx.font = '800 13px system-ui, "PingFang SC", sans-serif';
+        ctx.fillStyle = item.isMe ? '#6EE7B7' : '#FFFBEB';
+        ctx.fillText(`${item.alias}${item.isMe ? ' (我)' : ''}`, listX + 68, rowY + 20);
+        ctx.textAlign = 'right';
+        ctx.font = '700 11px system-ui, sans-serif';
+        ctx.fillStyle = '#CBD5E1';
+        ctx.fillText(`${item.height}层 · ${item.accuracyPct}%`, listX + listW - 86, rowY + 20);
+        ctx.font = '900 16px system-ui, sans-serif';
+        ctx.fillStyle = '#FDE047';
+        ctx.fillText(String(item.score), listX + listW - 20, rowY + 20);
+      });
+    }
+
+    ctx.textAlign = 'center';
+    ctx.font = '700 12px system-ui, "PingFang SC", sans-serif';
+    ctx.fillStyle = '#A7F3D0';
+    ctx.fillText(
+      `我的排名 ${rank.myRank ? `#${rank.myRank}` : '未上榜'} · 个人最高 ${rank.myBest} · 共 ${rank.total} 人`,
+      cx,
+      listY + listH - 44,
+    );
+    ctx.font = '600 10px system-ui, "PingFang SC", sans-serif';
+    ctx.fillStyle = '#94A3B8';
+    ctx.fillText('仅经典无尽成绩上榜 · 数据来自云端', cx, listY + listH - 24);
   }
 
   private drawGameOverModal(ctx: CanvasRenderingContext2D): void {
@@ -3587,7 +3746,7 @@ export class GameRenderer {
     this.fillViewport(ctx, 'rgba(15, 8, 4, 0.74)');
 
     const mw = 318;
-    const mh = 348 + extraHeight;
+    const mh = 404 + extraHeight;
     const mx = cx - mw / 2;
     const my = Math.max(66, Math.round((h - mh) / 2));
 
@@ -3672,6 +3831,20 @@ export class GameRenderer {
       ctx.fillStyle = '#FFFFFF';
       ctx.fillText(st.val, sx + statW / 2, sy + 41);
     });
+
+    const target = this.core.challengeTarget;
+    if (target) {
+      const mine = this.core.stack.length;
+      const diff = mine - target.height;
+      const verdict = diff > 0 ? `超越 ${diff} 层！` : diff === 0 ? '与好友打平' : `落后 ${-diff} 层`;
+      ctx.font = '700 10px system-ui, "PingFang SC", sans-serif';
+      ctx.fillStyle = diff >= 0 ? '#6EE7B7' : '#FDBA74';
+      ctx.fillText(
+        `好友目标 ${target.height} 层 / ${target.score} 分 · 我 ${mine} 层 · ${verdict}`,
+        cx,
+        my + 198,
+      );
+    }
 
     let btnY = my + 202;
 
@@ -3765,7 +3938,41 @@ export class GameRenderer {
       },
     });
 
+    btnY += 52;
+    this.ui.drawButton(ctx, {
+      id: 'go_share_card',
+      rect: { x: mx + 24, y: btnY, w: mw - 48, h: 44 },
+      label: '晒成绩卡 · 分享给好友/群',
+      bgTop: '#A78BFA',
+      bgBottom: '#7C3AED',
+      lipColor: '#4C1D95',
+      outlineColor: '#EDE9FE',
+      fontSize: 14,
+      radius: 14,
+      onClick: () => {
+        this.platform.playSound('click');
+        this.shareScoreCard();
+      },
+    });
+
     ctx.restore();
+  }
+
+  /** 成绩卡分享：只带成绩，不带道具/复活/翻倍等任何奖励。 */
+  private shareScoreCard(): void {
+    void this.platform
+      .shareScoreCard({
+        score: this.core.score,
+        height: this.core.stack.length,
+        maxCombo: this.core.maxCombo,
+        accuracyPct: this.core.getAccuracyPct(),
+        modeName: this.core.activeModeName,
+        isNewBest: this.core.score > 0 && this.core.score >= this.core.bestScore,
+        bestScore: this.core.bestScore,
+      })
+      .then((ok) => {
+        this.core.showToast(ok ? '已拉起分享，选择好友或群聊' : '分享失败，请稍后重试');
+      });
   }
 
   private drawSupplyModal(ctx: CanvasRenderingContext2D): void {

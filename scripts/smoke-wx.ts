@@ -85,6 +85,7 @@ interface WxHarness {
   tapEnd(x: number, y: number): void;
   audio: { played: string[]; unlocked: boolean };
   fillRects: FillRectCall[];
+  show(query?: Record<string, string>): void;
 }
 
 function createWxHarness(profile: {
@@ -102,6 +103,8 @@ function createWxHarness(profile: {
   const recCtx = makeContextStub();
   const fillRects = recCtx.fillRects;
   const mainCanvas = makeCanvasStub(profile.windowWidth, profile.windowHeight, recCtx.ctx);
+  let canvasCount = 0;
+  const showCbs: Array<(res?: { query?: Record<string, string> }) => void> = [];
 
   const makeAudio = () => {
     const ctx = {
@@ -151,7 +154,16 @@ function createWxHarness(profile: {
       width: 93,
       height: 32,
     }),
-    createCanvas: () => mainCanvas,
+    createCanvas: () => {
+      // 小游戏第一次返回上屏画布，之后返回离屏画布（成绩卡分享用）
+      canvasCount += 1;
+      if (canvasCount === 1) return mainCanvas;
+      const cardCanvas = makeCanvasStub(500, 400, makeContextStub().ctx) as HTMLCanvasElement & {
+        toTempFilePathSync: () => string;
+      };
+      cardCanvas.toTempFilePathSync = () => 'wxfile://pizza-score-card.png';
+      return cardCanvas;
+    },
     createOffscreenCanvas: (opts: { width: number; height: number }) => {
       const off = makeCanvasStub(opts.width, opts.height);
       const offCtx = off.getContext('2d');
@@ -162,7 +174,7 @@ function createWxHarness(profile: {
     onTouchEnd: (cb: (e: unknown) => void) => touchEnd.push(cb),
     onTouchCancel: () => {},
     onHide: () => {},
-    onShow: () => {},
+    onShow: (cb: (res?: { query?: Record<string, string> }) => void) => showCbs.push(cb),
     onWindowResize: () => {},
     onMemoryWarning: () => {},
     onAudioInterruptionBegin: () => {},
@@ -182,6 +194,7 @@ function createWxHarness(profile: {
       touchEnd.forEach((cb) => cb({ changedTouches: [{ clientX: x, clientY: y, identifier: 1 }] })),
     audio: { played, unlocked: false },
     fillRects,
+    show: (query?: Record<string, string>) => showCbs.forEach((cb) => cb({ query })),
   };
 }
 
@@ -342,7 +355,7 @@ console.log('\n[1b] 返回主页清理残留');
 
   core.startClassicGame();
   core.openLeaderboard();
-  check(core.leaderboardTab === 'CLASSIC', '经典无尽打开风云榜默认选中「经典」', core.leaderboardTab);
+  check(core.leaderboardTab === 'CLOUD', '经典无尽打开风云榜默认选中「云端」', core.leaderboardTab);
 
   core.startStage(CAMPAIGN_STAGES[0]);
   core.openLeaderboard();
@@ -358,38 +371,85 @@ console.log('\n[1b] 返回主页清理残留');
 // 2) 分享与深链
 // ---------------------------------------------------------------------------
 
-console.log('\n[2] 挑战码分享 / 深链启动');
+console.log('\n[2] 挑战码分享 / 成绩卡 / 深链启动');
 {
   const harness = createWxHarness(profiles[0]);
-  let shared: { title?: string; query?: string } | null = null;
+  let shared: { title?: string; query?: string; imageUrl?: string } | null = null;
   let menuShown = false;
-  (harness.api as Record<string, unknown>).shareAppMessage = (opts: { title?: string; query?: string }) => {
+  let shareTicket: boolean | undefined;
+  (harness.api as Record<string, unknown>).shareAppMessage = (opts: {
+    title?: string;
+    query?: string;
+    imageUrl?: string;
+  }) => {
     shared = opts;
   };
-  (harness.api as Record<string, unknown>).showShareMenu = () => {
+  (harness.api as Record<string, unknown>).showShareMenu = (opts: { withShareTicket?: boolean }) => {
     menuShown = true;
+    shareTicket = opts.withShareTicket;
   };
   (harness.api as Record<string, unknown>).getLaunchOptionsSync = () => ({
-    query: { code: 'PZ-ABCDEF' },
+    query: { code: 'PZ-ABCDEF', h: '12', s: '900' },
   });
   installWx(harness.api);
 
   const adapter = new PlatformAdapter();
   check(menuShown, '启动时开启右上角转发菜单');
-  check(adapter.getLaunchCode() === 'PZ-ABCDEF', '读取启动参数中的挑战码');
+  check(shareTicket === false, '关闭 withShareTicket（允许好友/群多选与二次转发）');
+  const launch = adapter.getLaunchChallenge();
+  check(
+    launch?.code === 'PZ-ABCDEF' && launch.height === 12 && launch.score === 900,
+    '读取启动参数中的挑战码与目标成绩',
+  );
 
   const core = new GameCore(adapter);
   const code = core.encodeChallengeCode({ gravity: 1.2, wobbleSpeed: 2, wobbleRange: 100, friction: 1, bounciness: 0.2 });
-  const ok = core.applyChallengeCode(code);
+  const ok = core.applyChallengeCode(code, { height: 12, score: 900 });
   check(ok && core.state === 'PLAYING', '合法挑战码直接进入好友挑战局', `state=${core.state}`);
   check(core.activeChallengeCode === code.toUpperCase(), '挑战码被正确记录');
-
-  const sharedOk = await adapter.shareChallenge(code, 12);
-  check(sharedOk && shared !== null, '分享挑战码调用 shareAppMessage');
   check(
-    shared !== null && String((shared as { query?: string }).query).includes('code='),
-    '分享参数携带 code（好友点开可直达挑战）',
+    core.challengeTarget?.height === 12 && core.challengeTarget?.score === 900,
+    '好友挑战目标被记录，可用于结算对比',
   );
+  check(adapter.cloudLeaderboardEnabled() === false, '未配置云环境时云端榜判定为未开通');
+
+  const sharedOk = await adapter.shareChallenge(code, 12, 900);
+  check(sharedOk && shared !== null, '分享挑战码调用 shareAppMessage');
+  const codeQuery = String((shared as { query?: string } | null)?.query ?? '');
+  check(
+    codeQuery.includes('code=') && codeQuery.includes('h=12') && codeQuery.includes('s=900'),
+    '分享参数携带 code/h/s（好友能看到挑战目标）',
+  );
+
+  const cardOk = await adapter.shareScoreCard({
+    score: 1234,
+    height: 21,
+    maxCombo: 7,
+    accuracyPct: 66,
+    modeName: '经典无尽',
+    isNewBest: true,
+    bestScore: 1234,
+  });
+  const cardShared = shared as { title?: string; query?: string; imageUrl?: string } | null;
+  check(cardOk && cardShared?.imageUrl === 'wxfile://pizza-score-card.png', '成绩卡生成 5:4 分享图');
+  check(
+    Boolean(cardShared?.title?.includes('1234') && cardShared?.title?.includes('21')),
+    '成绩卡标题带分数与层数',
+  );
+  check(
+    Boolean(cardShared?.query?.startsWith('from=score') && !cardShared.query.includes('revive')),
+    '成绩卡不带道具/复活奖励参数',
+  );
+
+  // 热启动：后台被分享卡片唤起
+  let hotCount = 0;
+  adapter.onLaunchChallenge((next) => {
+    if (next.code === 'PZ-HOT123') hotCount += 1;
+  });
+  harness.show({ code: 'PZ-HOT123', h: '8', s: '500' });
+  check(hotCount === 1, '热启动能收到好友挑战参数');
+  harness.show({ code: 'PZ-HOT123', h: '8', s: '500' });
+  check(hotCount === 1, '同一挑战重复 onShow 不重复触发');
   adapter.destroy();
 }
 

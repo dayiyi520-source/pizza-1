@@ -21,10 +21,17 @@ import {
   SoundOptions,
 } from './AudioEngine';
 import { AdPlacement, AdResult, AdService, InterstitialScene, WebAdHandler } from './AdService';
+import {
+  CloudLeaderboard,
+  CloudRankResult,
+  CloudScorePayload,
+  CloudSubmitResult,
+} from './CloudLeaderboard';
 
 export { SOUND_NAMES } from './AudioEngine';
 export type { SoundName, SoundOptions } from './AudioEngine';
 export type { AdPlacement, AdResult, InterstitialScene, WebAdHandler } from './AdService';
+export type { CloudRankResult, CloudScorePayload, CloudSubmitResult } from './CloudLeaderboard';
 export { WX_AD_UNITS } from './wxConfig';
 
 export const LOGICAL_WIDTH = 375;
@@ -78,6 +85,24 @@ export interface OffscreenCanvasSurface {
   height: number;
 }
 
+/** 成绩卡内容（只含成绩，不含道具/复活/任何奖励）。 */
+export interface ScoreCardData {
+  score: number;
+  height: number;
+  maxCombo: number;
+  accuracyPct: number;
+  modeName: string;
+  isNewBest: boolean;
+  bestScore: number;
+}
+
+/** 从分享卡片带过来的挑战信息。 */
+export interface ChallengeLaunch {
+  code: string;
+  height: number;
+  score: number;
+}
+
 export interface IPlatformAdapter {
   readonly logicalWidth: number;
   readonly logicalHeight: number;
@@ -94,9 +119,19 @@ export interface IPlatformAdapter {
   loadData(key: string): string | null;
   copyToClipboard(text: string): Promise<boolean>;
   /** 分享挑战码（微信端走 shareAppMessage，Web 端降级为复制链接）。 */
-  shareChallenge(code: string, height?: number): Promise<boolean>;
+  shareChallenge(code: string, height?: number, score?: number): Promise<boolean>;
+  /** 分享成绩卡（5:4 分享图 + 成绩标题，不带任何道具/复活奖励）。 */
+  shareScoreCard(card: ScoreCardData): Promise<boolean>;
   /** 启动参数里的挑战码（好友点分享卡片进入时携带）。 */
   getLaunchCode(): string | null;
+  /** 启动参数里的挑战信息（挑战码 + 发起者成绩）。 */
+  getLaunchChallenge(): ChallengeLaunch | null;
+  /** 热启动（从后台被分享卡片唤起）时收到挑战信息。 */
+  onLaunchChallenge(cb: (launch: ChallengeLaunch) => void): () => void;
+  /** 云端排行榜：未配置云开发环境时返回 false，UI 会显示"未开通"。 */
+  cloudLeaderboardEnabled(): boolean;
+  cloudSubmitScore(payload: CloudScorePayload): Promise<CloudSubmitResult>;
+  cloudGetTop(limit?: number): Promise<CloudRankResult>;
   playSound(name: SoundName, options?: SoundOptions): void;
   setMuted(muted: boolean): void;
   isMuted(): boolean;
@@ -157,6 +192,12 @@ export class PlatformAdapter implements IPlatformAdapter {
 
   private audio: AudioEngine;
   private ads: AdService;
+  private cloud: CloudLeaderboard;
+  private launchChallengeCbs = new Set<(launch: ChallengeLaunch) => void>();
+  private lastLaunchKey = '';
+  private lastShareTitle = '再来一块披萨：看准摆动时机，叠向星空！';
+  private lastShareImage: string | undefined;
+  private lastShareQuery: string | undefined;
   private musicEnabled = true;
   private sfxEnabled = true;
   private isHidden = false;
@@ -200,6 +241,16 @@ export class PlatformAdapter implements IPlatformAdapter {
       },
       () => this.now(),
     );
+
+    this.cloud = new CloudLeaderboard(this.isWeChat, {
+      get: (key) => this.loadData(key),
+      set: (key, value) => this.saveData(key, value),
+    });
+
+    if (this.isWeChat && typeof wx !== 'undefined') {
+      // 冷启动参数由 PizzaTowerGame 主动消费；记录 key 避免 onShow 重复触发同一挑战。
+      this.lastLaunchKey = makeLaunchKey(wx.getLaunchOptionsSync?.().query);
+    }
 
     this.resize();
     this.bindEvents();
@@ -405,18 +456,30 @@ export class PlatformAdapter implements IPlatformAdapter {
         this.audio.pauseForBackground();
         this.blurCbs.forEach((cb) => cb());
       });
-      wxApi.onShow(() => {
+      wxApi.onShow((res) => {
         this.isHidden = false;
         // 回前台尺寸可能变化（分屏/折叠屏），重新计算视口
         this.resize();
         this.audio.resumeFromBackground();
+        // 热启动：好友从分享卡片唤起时带 query.code（冷启动参数由 PizzaTowerGame 主动读取）
+        const query = res?.query;
+        const key = makeLaunchKey(query);
+        const launch = parseChallengeLaunch(query);
+        if (launch && key !== this.lastLaunchKey) {
+          this.lastLaunchKey = key;
+          this.launchChallengeCbs.forEach((cb) => cb(launch));
+        }
       });
       wxApi.onAudioInterruptionBegin?.(() => this.audio.pauseForBackground());
       wxApi.onAudioInterruptionEnd?.(() => this.audio.resumeFromBackground());
       wxApi.onWindowResize?.(() => this.resize());
-      wxApi.showShareMenu?.({ withShareTicket: true, menus: ['shareAppMessage'] });
+      // 暂不做群榜，关掉 withShareTicket：允许一次选多个会话、也允许群内二次转发。
+      wxApi.showShareMenu?.({ withShareTicket: false, menus: ['shareAppMessage'] });
+      wxApi.updateShareMenu?.({ withShareTicket: false });
       wxApi.onShareAppMessage?.(() => ({
-        title: '谁动了我的披萨：看准摆动时机，叠向星空！',
+        title: this.lastShareTitle,
+        imageUrl: this.lastShareImage,
+        query: this.lastShareQuery,
       }));
       wxApi.onMemoryWarning?.(() => {
         // 交给渲染层后续做缓存释放；当前无需处理
@@ -579,15 +642,26 @@ export class PlatformAdapter implements IPlatformAdapter {
     }
   }
 
-  public async shareChallenge(code: string, height?: number): Promise<boolean> {
-    const title = height
-      ? `我用 ${code} 搭了 ${height} 层披萨塔，你敢来挑战吗？`
-      : `挑战码 ${code}：同一套物理参数，看谁叠得更高！`;
+  public async shareChallenge(code: string, height?: number, score?: number): Promise<boolean> {
+    const target = height && height > 0 ? `我叠了 ${height} 层` : '同一套物理参数';
+    const title = `我用 ${code} ${target}，你敢来比拼吗？`;
+    const query = [
+      `code=${encodeURIComponent(code)}`,
+      height && height > 0 ? `h=${Math.max(0, Math.floor(height))}` : '',
+      score && score > 0 ? `s=${Math.max(0, Math.floor(score))}` : '',
+    ]
+      .filter(Boolean)
+      .join('&');
+    // 分享后好友再次以同一码进入，应视为新的比拼，清掉去重 key。
+    this.lastLaunchKey = '';
     if (this.isWeChat && typeof wx !== 'undefined') {
       const wxApi = wx as WxApi;
       try {
         if (wxApi.shareAppMessage) {
-          wxApi.shareAppMessage({ title, query: `code=${encodeURIComponent(code)}` });
+          this.lastShareTitle = title;
+          this.lastShareImage = undefined;
+          this.lastShareQuery = query;
+          wxApi.shareAppMessage({ title, query });
           return true;
         }
       } catch {
@@ -595,25 +669,105 @@ export class PlatformAdapter implements IPlatformAdapter {
       }
       return false;
     }
-    return this.copyToClipboard(`${title}（在微信搜索小游戏「谁动了我的披萨」输入挑战码）`);
+    return this.copyToClipboard(`${title}（在微信搜索小游戏「再来一块披萨」输入挑战码）`);
+  }
+
+  /**
+   * 成绩卡：只展示成绩，不含道具/复活/翻倍。
+   * 用第二块 wx.createCanvas() 画 5:4 卡片并导出临时图作为 imageUrl；
+   * 无导出能力时降级为纯标题分享，不影响主流程。
+   */
+  public async shareScoreCard(card: ScoreCardData): Promise<boolean> {
+    const title = `我在《再来一块披萨》叠了 ${Math.max(0, Math.floor(card.height))} 层，拿下 ${Math.max(0, Math.floor(card.score))} 分！来挑战？`;
+    const query = [
+      `from=score`,
+      `h=${Math.max(0, Math.floor(card.height))}`,
+      `s=${Math.max(0, Math.floor(card.score))}`,
+    ].join('&');
+
+    let imageUrl: string | undefined;
+    if (this.isWeChat && typeof wx !== 'undefined') {
+      const wxApi = wx as WxApi;
+      try {
+        const surface = wxApi.createCanvas() as WxCanvasLike;
+        surface.width = 500;
+        surface.height = 400;
+        const ctx = surface.getContext('2d');
+        if (ctx && typeof surface.toTempFilePathSync === 'function') {
+          drawScoreCard(ctx, 500, 400, card);
+          imageUrl = surface.toTempFilePathSync({
+            x: 0,
+            y: 0,
+            width: 500,
+            height: 400,
+            destWidth: 500,
+            destHeight: 400,
+            fileType: 'png',
+          });
+        }
+      } catch (err) {
+        console.warn('[pizza] share card image failed', err);
+        imageUrl = undefined;
+      }
+    }
+
+    this.lastShareTitle = title;
+    this.lastShareImage = imageUrl;
+    this.lastShareQuery = query;
+
+    if (this.isWeChat && typeof wx !== 'undefined') {
+      const wxApi = wx as WxApi;
+      try {
+        if (wxApi.shareAppMessage) {
+          wxApi.shareAppMessage({ title, imageUrl, query });
+          return true;
+        }
+      } catch {
+        // ignore
+      }
+      return false;
+    }
+    return this.copyToClipboard(`${title}（在微信搜索小游戏「再来一块披萨」）`);
   }
 
   public getLaunchCode(): string | null {
+    return this.getLaunchChallenge()?.code ?? null;
+  }
+
+  public getLaunchChallenge(): ChallengeLaunch | null {
     try {
       if (this.isWeChat && typeof wx !== 'undefined') {
-        const wxApi = wx as WxApi;
-        const query = wxApi.getLaunchOptionsSync?.().query;
-        const code = query?.code;
-        return typeof code === 'string' && code.length > 0 ? code : null;
+        return parseChallengeLaunch(wx.getLaunchOptionsSync?.().query);
       }
       if (typeof location !== 'undefined') {
-        const code = new URLSearchParams(location.search).get('code');
-        return code && code.length > 0 ? code : null;
+        const params = new URLSearchParams(location.search);
+        return parseChallengeLaunch({
+          code: params.get('code') ?? undefined,
+          h: params.get('h') ?? undefined,
+          s: params.get('s') ?? undefined,
+        });
       }
     } catch {
       // ignore
     }
     return null;
+  }
+
+  public onLaunchChallenge(cb: (launch: ChallengeLaunch) => void): () => void {
+    this.launchChallengeCbs.add(cb);
+    return () => this.launchChallengeCbs.delete(cb);
+  }
+
+  public cloudLeaderboardEnabled(): boolean {
+    return this.cloud.isConfigured();
+  }
+
+  public cloudSubmitScore(payload: CloudScorePayload): Promise<CloudSubmitResult> {
+    return this.cloud.submit(payload);
+  }
+
+  public cloudGetTop(limit?: number): Promise<CloudRankResult> {
+    return this.cloud.fetchTop(limit);
   }
 
   public async copyToClipboard(text: string): Promise<boolean> {
@@ -752,4 +906,75 @@ function safeCall<T>(fn: () => T | undefined): T | undefined {
 
 function clamp(value: number, min: number, max: number): number {
   return value < min ? min : value > max ? max : value;
+}
+
+function parseChallengeLaunch(query?: Record<string, string | undefined>): ChallengeLaunch | null {
+  const raw = query?.code;
+  if (typeof raw !== 'string' || raw.length === 0) return null;
+  const height = Number(query?.h);
+  const score = Number(query?.s);
+  return {
+    code: raw.slice(0, 24),
+    height: Number.isFinite(height) && height > 0 ? Math.floor(height) : 0,
+    score: Number.isFinite(score) && score > 0 ? Math.floor(score) : 0,
+  };
+}
+
+function makeLaunchKey(query?: Record<string, string | undefined>): string {
+  if (!query?.code) return '';
+  return `${query.code}|${query.h ?? ''}|${query.s ?? ''}`;
+}
+
+/** 用纯 Canvas 画 500×400（5:4）成绩卡：没有任何道具/复活/奖励信息。 */
+function drawScoreCard(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  card: ScoreCardData,
+): void {
+  const score = Math.max(0, Math.floor(card.score));
+  const height = Math.max(0, Math.floor(card.height));
+  const gradient = ctx.createLinearGradient(0, 0, w, h);
+  gradient.addColorStop(0, '#2A1409');
+  gradient.addColorStop(1, '#7C2D12');
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, w, h);
+
+  ctx.strokeStyle = '#FDE047';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(14, 14, w - 28, h - 28);
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#FDE68A';
+  ctx.font = '700 24px system-ui, "PingFang SC", sans-serif';
+  ctx.fillText('再来一块披萨', w / 2, 62);
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '900 82px system-ui, sans-serif';
+  ctx.fillText(String(score), w / 2, 152);
+
+  ctx.fillStyle = '#FDE047';
+  ctx.font = '800 22px system-ui, "PingFang SC", sans-serif';
+  ctx.fillText(`${height} 层 · ${String(card.modeName).slice(0, 10)}`, w / 2, 216);
+
+  ctx.fillStyle = '#FBBF24';
+  ctx.font = '700 18px system-ui, "PingFang SC", sans-serif';
+  ctx.fillText(
+    `最高连击 ${Math.max(0, Math.floor(card.maxCombo))} · 精准 ${Math.max(0, Math.floor(card.accuracyPct))}%`,
+    w / 2,
+    262,
+  );
+
+  ctx.fillStyle = card.isNewBest ? '#34D399' : '#E2E8F0';
+  ctx.font = '700 17px system-ui, "PingFang SC", sans-serif';
+  ctx.fillText(
+    card.isNewBest ? '★ 刷新个人最高分 ★' : `个人最高 ${Math.max(0, Math.floor(card.bestScore))}`,
+    w / 2,
+    310,
+  );
+
+  ctx.fillStyle = '#FDE68A';
+  ctx.font = '600 16px system-ui, "PingFang SC", sans-serif';
+  ctx.fillText('扫码/点击卡片 · 来挑战我的纪录', w / 2, 356);
 }

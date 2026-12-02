@@ -6,7 +6,12 @@
  * 严格遵循跨平台规范：零 DOM 依赖、零 window/document/localStorage 直接调用。
  */
 
-import { IPlatformAdapter, LOGICAL_HEIGHT, LOGICAL_WIDTH } from '../platform/PlatformAdapter';
+import {
+  CloudRankResult,
+  IPlatformAdapter,
+  LOGICAL_HEIGHT,
+  LOGICAL_WIDTH,
+} from '../platform/PlatformAdapter';
 import { ANCHOR_FLAVOR_INDEX, PIZZA_FLAVORS } from './ResourceManager';
 
 export type GameState =
@@ -207,7 +212,7 @@ export interface LeaderboardEntry {
   timestamp: number;
 }
 
-export type LeaderboardTab = 'ALL' | 'STAGE' | 'CLASSIC' | 'CHALLENGE';
+export type LeaderboardTab = 'CLOUD' | 'ALL' | 'STAGE' | 'CLASSIC' | 'CHALLENGE';
 
 const STORAGE_RECORDS_KEY = 'pizza_tower_records_v2';
 const STORAGE_CUSTOM_CFG_KEY = 'pizza_tower_custom_cfg_v1';
@@ -216,12 +221,24 @@ const STORAGE_CATALOG_KEY = 'pizza_tower_catalog_v2';
 const STORAGE_PREFS_KEY = 'pizza_tower_prefs_v1';
 const STORAGE_BOOSTERS_KEY = 'pizza_tower_boosters_v1';
 const STORAGE_BOOSTER_DAILY_KEY = 'pizza_tower_booster_daily_v1';
+const STORAGE_ALIAS_KEY = 'pizza_tower_alias_v1';
+
+const ALIAS_ALPHABET = '0123456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 
 const BASE36 = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 
 function clampInt(value: unknown, min: number, max: number): number {
   const n = Math.floor(Number(value) || 0);
   return Math.min(max, Math.max(min, n));
+}
+
+/** 本地匿名代号：不读取头像昵称，也不触发隐私授权。 */
+function generateAlias(): string {
+  let out = '';
+  for (let i = 0; i < 4; i++) {
+    out += ALIAS_ALPHABET[Math.floor(Math.random() * ALIAS_ALPHABET.length)];
+  }
+  return out;
 }
 
 export const WORLD_CENTER_X = LOGICAL_WIDTH / 2;
@@ -520,6 +537,14 @@ export class GameCore {
   public leaderboard: LeaderboardEntry[] = [];
   public leaderboardTab: LeaderboardTab = 'ALL';
 
+  /** 云端无尽榜（单一全服榜；未配置时 status=disabled）。 */
+  public cloudRank: CloudRankResult | null = null;
+  public cloudRankLoading = false;
+  /** 好友挑战目标（来自分享卡片的 h / s）；只在挑战局显示。 */
+  public challengeTarget: { height: number; score: number } | null = null;
+  /** 匿名代号（不取微信头像昵称）。 */
+  public playerAlias = 'CHEF';
+
   public codeInputBuffer = 'PZ-';
   public codeInputError = '';
 
@@ -650,6 +675,14 @@ export class GameCore {
       }
     }
     this.recomputeBestScore();
+
+    const rawAlias = this.platform.loadData(STORAGE_ALIAS_KEY);
+    if (rawAlias && /^[0-9A-Z]{4}$/.test(rawAlias)) {
+      this.playerAlias = rawAlias;
+    } else {
+      this.playerAlias = generateAlias();
+      this.platform.saveData(STORAGE_ALIAS_KEY, this.playerAlias);
+    }
 
     const rawCfg = this.platform.loadData(STORAGE_CUSTOM_CFG_KEY);
     if (rawCfg) {
@@ -1178,6 +1211,7 @@ export class GameCore {
     this.activeChallengeCode = 'CLASSIC';
     this.activeStage = null;
     this.isTestingLabChallenge = false;
+    this.challengeTarget = null;
     this.resetRunState();
     this.state = 'PLAYING';
     this.platform.noteRunStarted();
@@ -1200,6 +1234,7 @@ export class GameCore {
     this.activeModeName = `第${stage.id}关 · ${stage.name}`;
     this.activeChallengeCode = `STAGE-${stage.id}`;
     this.isTestingLabChallenge = false;
+    this.challengeTarget = null;
     this.resetRunState();
     this.state = 'PLAYING';
     this.platform.noteRunStarted();
@@ -1219,7 +1254,10 @@ export class GameCore {
    * 好友分享卡片进入：解析启动参数里的挑战码并直接开局。
    * 无效码只提示、不打断标题页。
    */
-  public applyChallengeCode(raw: string): boolean {
+  public applyChallengeCode(
+    raw: string,
+    target?: { height: number; score: number },
+  ): boolean {
     const decoded = this.decodeChallengeCode(raw);
     if (!decoded) {
       this.showToast('好友挑战码无效或已损坏');
@@ -1228,7 +1266,16 @@ export class GameCore {
     const upper = raw.trim().toUpperCase();
     this.customConfig = { ...decoded };
     this.startChallengeGame(decoded, '好友挑战', upper, false);
-    this.showToast(`好友挑战：${upper}`, 2.6);
+    this.challengeTarget =
+      target && (target.height > 0 || target.score > 0)
+        ? { height: Math.max(0, Math.floor(target.height)), score: Math.max(0, Math.floor(target.score)) }
+        : null;
+    this.showToast(
+      this.challengeTarget
+        ? `好友挑战 ${upper}：目标 ${this.challengeTarget.height} 层 / ${this.challengeTarget.score} 分`
+        : `好友挑战：${upper}`,
+      3.2,
+    );
     return true;
   }
 
@@ -1243,6 +1290,7 @@ export class GameCore {
     this.activeModeName = modeName;
     this.activeChallengeCode = code;
     this.isTestingLabChallenge = fromLab;
+    if (!fromLab) this.challengeTarget = null;
     this.resetRunState();
     this.state = 'PLAYING';
     this.platform.noteRunStarted();
@@ -1320,15 +1368,16 @@ export class GameCore {
 
   public openLeaderboard(tab?: LeaderboardTab): void {
     this.previousState = this.state;
-    // 未显式指定时按当前对局模式选默认页：经典无尽 → 经典，闯关 → 闯关，趣味挑战 → 趣味
+    // 未显式指定时按当前对局模式选默认页：经典无尽 → 云端，闯关 → 闯关，趣味挑战 → 趣味
     this.leaderboardTab = tab ?? this.getDefaultLeaderboardTab();
     this.state = 'LEADERBOARD';
+    if (this.leaderboardTab === 'CLOUD') void this.refreshCloudRank();
   }
 
   /** 当前模式对应的默认榜单页。 */
   public getDefaultLeaderboardTab(): LeaderboardTab {
     if (this.activeStage) return 'STAGE';
-    if (this.activeChallengeCode === 'CLASSIC') return 'CLASSIC';
+    if (this.activeChallengeCode === 'CLASSIC') return 'CLOUD';
     return 'CHALLENGE';
   }
 
@@ -1556,6 +1605,7 @@ export class GameCore {
         this.leaderboard.sort((a, b) => b.score - a.score || b.height - a.height);
         this.recomputeBestScore();
         this.platform.saveData(STORAGE_RECORDS_KEY, JSON.stringify(this.leaderboard));
+        this.submitCloudScore();
       }
     }
 
@@ -2734,6 +2784,43 @@ export class GameCore {
     }
     this.recomputeBestScore();
     this.platform.saveData(STORAGE_RECORDS_KEY, JSON.stringify(this.leaderboard));
+    this.submitCloudScore();
+  }
+
+  /** 只上报经典无尽成绩：闯关与工坊挑战不进云端榜，避免混排与刷分。 */
+  private submitCloudScore(): void {
+    if (this.activeStage || this.activeChallengeCode !== 'CLASSIC') return;
+    if (!this.platform.cloudLeaderboardEnabled()) return;
+    void this.platform
+      .cloudSubmitScore({
+        alias: this.playerAlias,
+        score: this.score,
+        height: this.stack.length,
+        maxCombo: this.maxCombo,
+        accuracyPct: this.getAccuracyPct(),
+      })
+      .then((res) => {
+        if (res.ok && this.leaderboardTab === 'CLOUD') void this.refreshCloudRank();
+      });
+  }
+
+  /** 拉取云端 Top 与我的排名；失败时给出明确状态，不伪造数据。 */
+  public async refreshCloudRank(): Promise<void> {
+    if (this.cloudRankLoading) return;
+    this.cloudRankLoading = true;
+    try {
+      this.cloudRank = await this.platform.cloudGetTop(20);
+    } catch {
+      this.cloudRank = {
+        status: 'error',
+        entries: [],
+        myRank: null,
+        myBest: 0,
+        total: 0,
+        message: '加载失败，请重试',
+      };
+    }
+    this.cloudRankLoading = false;
   }
 
   private finishGameOver(): void {

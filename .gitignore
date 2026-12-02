@@ -15,3 +15,6 @@ wx/project.private.config.json
 
 # 构建缓存
 *.tsbuildinfo
+
+# WorkBuddy 本地任务记忆（不属于游戏代码）
+.workbuddy/

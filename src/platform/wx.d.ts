@@ -92,12 +92,39 @@ interface WxOffscreenCanvasLike {
   getContext(type: '2d'): CanvasRenderingContext2D | null;
 }
 
+interface WxCanvasLike extends HTMLCanvasElement {
+  /** 小游戏 Canvas 导出临时图片（分享图用）。Web 端没有该方法。 */
+  toTempFilePathSync?(opts: {
+    x?: number;
+    y?: number;
+    width?: number;
+    height?: number;
+    destWidth?: number;
+    destHeight?: number;
+    fileType?: 'png' | 'jpg';
+    quality?: number;
+  }): string;
+}
+
+interface WxCloudCallResult<T = unknown> {
+  result?: T;
+  errMsg?: string;
+}
+
+interface WxCloudApi {
+  init(opts: { env: string; traceUser?: boolean }): void;
+  callFunction<T = unknown>(opts: {
+    name: string;
+    data?: Record<string, unknown>;
+  }): Promise<WxCloudCallResult<T>>;
+}
+
 interface WxApi {
   getWindowInfo?(): WxWindowInfo;
   getSystemInfoSync(): WxWindowInfo & { statusBarHeight?: number };
   getMenuButtonBoundingClientRect?(): WxMenuButtonRect;
 
-  createCanvas(): HTMLCanvasElement;
+  createCanvas(): WxCanvasLike;
   createOffscreenCanvas?(opts: { type: '2d'; width: number; height: number }): WxOffscreenCanvasLike;
 
   onTouchStart(cb: (e: WxTouchEventLike) => void): void;
@@ -106,7 +133,7 @@ interface WxApi {
   onTouchCancel?(cb: (e: WxTouchEventLike) => void): void;
 
   onHide(cb: () => void): void;
-  onShow(cb: () => void): void;
+  onShow(cb: (res?: { query?: Record<string, string>; scene?: number }) => void): void;
   onWindowResize?(cb: (res: { size: { windowWidth: number; windowHeight: number } }) => void): void;
   onMemoryWarning?(cb: (res: { level: number }) => void): void;
   onError?(cb: (err: unknown) => void): void;
@@ -119,8 +146,19 @@ interface WxApi {
 
   getLaunchOptionsSync?(): { query?: Record<string, string>; scene?: number };
   showShareMenu?(opts: { withShareTicket?: boolean; menus?: string[] }): void;
+  updateShareMenu?(opts: { withShareTicket?: boolean }): void;
   shareAppMessage?(opts: { title?: string; imageUrl?: string; query?: string }): void;
   onShareAppMessage?(cb: () => { title?: string; imageUrl?: string; query?: string }): void;
+
+  cloud?: WxCloudApi;
+  request?(opts: {
+    url: string;
+    method?: string;
+    data?: unknown;
+    timeout?: number;
+    success?: (res: { statusCode: number; data: unknown }) => void;
+    fail?: (err: unknown) => void;
+  }): void;
 
   createInnerAudioContext(): WxInnerAudioContext;
   setInnerAudioOption?(opts: { obeyMuteSwitch?: boolean; mixWithOther?: boolean }): void;

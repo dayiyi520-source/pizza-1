@@ -28,9 +28,17 @@ export class PizzaTowerGame {
     this.core = new GameCore(platform);
     this.renderer = new GameRenderer(platform, this.core, this.resources);
 
-    // 好友分享卡片进入：?code=PZ-XXXXXX
-    const launchCode = this.platform.getLaunchCode();
-    if (launchCode) this.core.applyChallengeCode(launchCode);
+    // 好友分享卡片进入：?code=PZ-XXXXXX&h=对方层数&s=对方分数
+    const launch = this.platform.getLaunchChallenge();
+    if (launch) this.core.applyChallengeCode(launch.code, launch);
+
+    // 热启动：游戏在后台时被好友分享卡片唤起
+    this.unsubscribes.push(
+      this.platform.onLaunchChallenge((next) => {
+        console.log('[pizza] hot launch challenge', next.code);
+        this.core.applyChallengeCode(next.code, next);
+      }),
+    );
 
     this.bindInputs();
   }

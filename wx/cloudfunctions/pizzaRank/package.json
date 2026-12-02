@@ -1,0 +1,9 @@
+{
+  "name": "pizza-rank",
+  "version": "1.0.0",
+  "description": "再来一块披萨 · 单一云端无尽榜",
+  "main": "index.js",
+  "dependencies": {
+    "wx-server-sdk": "~2.6.3"
+  }
+}

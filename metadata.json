@@ -1,5 +1,5 @@
 {
-  "name": "Pizza Tower Drop — 披萨叠叠高",
+  "name": "再来一块披萨",
   "description": "Vibrant cartoon arcade pizza stacking game with campaign levels, special pizza mechanics, custom physics lab, precision combo multipliers, and cross-platform zero-DOM Canvas architecture.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

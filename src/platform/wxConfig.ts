@@ -27,6 +27,22 @@ export const WX_AD_UNITS = {
 
 export type RewardedUnitKey = keyof typeof WX_AD_UNITS.rewarded;
 
+// ---------------------------------------------------------------------------
+// 云端排行榜（试运行：仅经典无尽，单一全服榜，不做好友/群榜）
+// ---------------------------------------------------------------------------
+
+/** 微信云开发环境 ID。占位串会被视为"未配置"，云端榜显示未开通，不造假数据。 */
+export const WX_CLOUD_ENV = 'REPLACE-CLOUD-ENV';
+
+/** 云函数名（源码在 wx/cloudfunctions/pizzaRank/）。 */
+export const CLOUD_RANK_FUNCTION = 'pizzaRank';
+
+/** 云端榜拉取条数。 */
+export const CLOUD_RANK_TOP = 20;
+
+/** 云端集合名（云函数会自动创建）。 */
+export const CLOUD_RANK_COLLECTION = 'pizza_rank_v1';
+
 export const AD_PLACEHOLDER_PREFIX = 'adunit-REPLACE';
 
 /** 广告调试日志（Console 里以 [pizza][ad] 开头）。接入期保持 true，正式上线后可改 false。 */

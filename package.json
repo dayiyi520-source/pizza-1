@@ -16,7 +16,8 @@
     "typecheck": "tsc --noEmit",
     "smoke:bundle": "node scripts/smoke-bundle.mjs",
     "verify": "npm run typecheck && npm run smoke && npm run wx:build && npm run smoke:bundle && npm run wx:check",
-    "wx:check": "node scripts/check-wx-package.mjs"
+    "wx:check": "node scripts/check-wx-package.mjs",
+    "filing:shots": "tsx scripts/generate-filing-screenshots.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
