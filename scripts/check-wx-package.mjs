@@ -20,6 +20,8 @@ function walk(dir) {
   const out = [];
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     if (entry.name === '.DS_Store') continue;
+    // 云函数目录由 cloudfunctionRoot 单独上传，不计入小游戏主包
+    if (entry.isDirectory() && entry.name === 'cloudfunctions') continue;
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) out.push(...walk(full));
     else out.push(full);
