@@ -30,11 +30,10 @@
 
 ### 1. 广告位 ID（当前是占位串）
 
-`src/platform/wxConfig.ts` 里 4 个 ID 仍是：
+`src/platform/wxConfig.ts` 里 3 个 ID 仍是：
 
 ```ts
 revive: 'adunit-REPLACE-REVIVE'
-double: 'adunit-REPLACE-DOUBLE'
 booster: 'adunit-REPLACE-BOOSTER'
 interstitial: 'adunit-REPLACE-INTERSTITIAL'
 ```
@@ -44,8 +43,8 @@ interstitial: 'adunit-REPLACE-INTERSTITIAL'
 你需要：
 
 - [ ] 确认已开通**流量主**（MP → 功能/变现 → 流量主；条件之一：累计 UV > 500，或游戏圈活跃 + 5 帖，或同主体已有流量主账号）；
-- [ ] 创建 3 个激励视频位（复活/双倍/道具）+ 1 个插屏位；
-- [ ] 把 4 个 `adunit-xxxx` 填进 `wxConfig.ts`；
+- [ ] 创建 2 个激励视频位（复活 / 道具）+ 1 个插屏位；4 种道具共用 `booster` 位，双倍蜂蜜是道具效果，不需要单独广告位；
+- [ ] 把 3 个 `adunit-xxxx` 填进 `wxConfig.ts`；
 - [ ] `npm run wx:build && npm run wx:check`，重新上传；
 - [ ] 真机验证：看完发奖、中途关闭不发奖、每日上限、插屏不压结算。
 

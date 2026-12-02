@@ -29,7 +29,7 @@
 其他需要你知道的既有状态：
 
 - `wx/project.config.json` 的 AppID 已是真实值 `wx6ef46c382d5f20a4`（不是 touristappid）。
-- 4 个广告位 ID **仍是占位串** `adunit-REPLACE-*`，线上所有激励视频会返回 `unavailable`，不会发奖也不会有收入。
+- 3 个广告位 ID（2 个激励 + 1 个插屏）**仍是占位串** `adunit-REPLACE-*`，线上所有激励视频会返回 `unavailable`，不会发奖也不会有收入。
 - `withShareTicket: true` 已开启，但它会**限制只能选 1 个会话、且群内不能二次转发**；既然暂不做群榜，本次会关掉它，让成绩卡能多选/转发。
 - 微信分享图最佳比例是 **5:4**，官方支持用 `Canvas.toTempFilePathSync()` 生成临时图传给 `imageUrl`；所以成绩卡可以程序化生成，**不强制你提供图片素材**。
 
