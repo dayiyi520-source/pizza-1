@@ -265,4 +265,12 @@ core.leaderboardTab = 'STAGE';
 core.state = 'LEADERBOARD';
 await save('system-02-leaderboard.png');
 
-console.log(`\n完成：9 张截图已写入 ${OUT_DIR}`);
+// 设置系统：暂停界面（音乐/音效/高对比度/减弱动效）
+core.startClassicGame();
+populateStack(12);
+core.score = 980;
+core.bestScore = 900;
+core.state = 'PAUSED';
+await save('system-03-settings.png');
+
+console.log(`\n完成：10 张截图已写入 ${OUT_DIR}`);
