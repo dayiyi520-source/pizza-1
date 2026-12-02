@@ -232,4 +232,37 @@ core.challengeTarget = { height: 12, score: 900 };
 core.state = 'GAME_OVER';
 await save('gameplay-03-result.png');
 
-console.log(`\n完成：7 张截图已写入 ${OUT_DIR}`);
+// ---------------------------------------------------------------------------
+// 系统功能截图（备案"系统功能"栏）：道具系统 / 排行榜系统
+// ---------------------------------------------------------------------------
+
+console.log('\n[系统截图]');
+
+core.boosters = { shield: 3, honey: 10, glaze: 1, magnet: 2 };
+core.boosterDaily.adCounts = { shield: 5, honey: 5, glaze: 0, magnet: 4 };
+core.state = 'SUPPLY';
+await save('system-01-boosters.png');
+
+core.cloudRanks.STAGE = {
+  status: 'ok',
+  category: 'STAGE',
+  entries: [
+    { rank: 1, alias: 'A7K2', score: 1200, height: 20, accuracyPct: 62, maxStage: 20, totalStars: 45, isMe: false },
+    { rank: 2, alias: 'B3Q9', score: 900, height: 18, accuracyPct: 58, maxStage: 18, totalStars: 40, isMe: false },
+    { rank: 3, alias: 'C8M4', score: 850, height: 16, accuracyPct: 55, maxStage: 16, totalStars: 38, isMe: false },
+    { rank: 4, alias: 'D2P7', score: 780, height: 14, accuracyPct: 52, maxStage: 14, totalStars: 33, isMe: false },
+    { rank: 5, alias: 'ME01', score: 800, height: 13, accuracyPct: 50, maxStage: 12, totalStars: 30, isMe: true },
+    { rank: 6, alias: 'E5R8', score: 700, height: 12, accuracyPct: 48, maxStage: 11, totalStars: 26, isMe: false },
+    { rank: 7, alias: 'F9T3', score: 650, height: 11, accuracyPct: 45, maxStage: 10, totalStars: 22, isMe: false },
+  ],
+  myRank: 5,
+  myBest: 800,
+  myBestStage: 12,
+  myBestStars: 30,
+  total: 42,
+} as never;
+core.leaderboardTab = 'STAGE';
+core.state = 'LEADERBOARD';
+await save('system-02-leaderboard.png');
+
+console.log(`\n完成：9 张截图已写入 ${OUT_DIR}`);
