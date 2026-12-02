@@ -76,8 +76,8 @@ offsetY = max(safeArea.top, 胶囊按钮.bottom + 4)
 
 微信视口模拟渲染（390×844，含安全区/刘海与背景 bleed；上边距为状态栏+胶囊按钮保留区）：
 
-![微信视口 · 标题页](docs/screenshots/wx-title-390x844.png)
-![微信视口 · 游戏中](docs/screenshots/wx-playing-390x844.png)
+![微信视口 · 标题页](docs/filing/screenshots/scene-01-title.png)
+![微信视口 · 游戏中](docs/filing/screenshots/gameplay-01-endless.png)
 
 
 ```bash
