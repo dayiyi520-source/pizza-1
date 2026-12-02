@@ -75,6 +75,12 @@ interstitial: 'adunit-REPLACE-INTERSTITIAL'
 > 2. 在文件树里**右键 `cloudfunctions` 根目录**（不是 `pizzaRank`）→ 「选择云环境」/「切换云环境」；
 > 3. 选 `cloud1-d2gmxvb5tfc8af3d8`，再右键 `pizzaRank` → 上传并部署；
 > 4. 环境列表为空时，说明当前 AppID 还没有开通云开发，需要先在「云开发」面板开通/新建环境。
+>
+> 如果重开项目后右键仍然没有「选择环境/切换环境」：
+> - 云开发控制台 → 云函数 → 新建 → 函数名 `pizzaRank`，运行环境 Node.js 16/18；
+> - 在函数详情里上传代码包 `docs/cloud/pizzaRank.zip`（ZIP 根目录直接是 `index.js`、`package.json`）；
+> - 点击「保存并安装依赖」，等待部署完成；
+> - 回到小游戏，榜单即可调用该函数。
 
 ### 3. 微信后台基础配置
 
