@@ -30,7 +30,7 @@ export type RewardedUnitKey = keyof typeof WX_AD_UNITS.rewarded;
 // ---------------------------------------------------------------------------
 
 /** 微信云开发环境 ID。占位串会被视为"未配置"，云端榜显示未开通，不造假数据。 */
-export const WX_CLOUD_ENV = 'REPLACE-CLOUD-ENV';
+export const WX_CLOUD_ENV = 'cloud1-d2gmxvb5tfc8af3d8';
 
 /** 云函数名（源码在 wx/cloudfunctions/pizzaRank/）。 */
 export const CLOUD_RANK_FUNCTION = 'pizzaRank';

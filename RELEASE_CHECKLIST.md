@@ -51,16 +51,16 @@ interstitial: 'adunit-REPLACE-INTERSTITIAL'
 
 > 流量主未开通时，首发可以先不带广告上线；等资格满足后再补 ID 发新版本。
 
-### 2. 云端三榜环境（当前未配置）
+### 2. 云端三榜环境（环境 ID 已填，云函数待部署/验证）
 
-`WX_CLOUD_ENV` 仍是 `'REPLACE-CLOUD-ENV'`。
+`WX_CLOUD_ENV` 已填为 `cloud1-d2gmxvb5tfc8af3d8`（环境名 `cloud1`）；云函数 `pizzaRank` 还需要部署并真机验证。
 
-**影响**：三个榜单只显示本地战绩，并提示"云端榜未开通"；全服排名不生效。
+**影响**：未部署云函数时，三个榜单只显示本地战绩，并提示"云端榜未开通"；全服排名不生效。
 
 你需要：
 
-- [ ] 开发者工具「云开发」开通环境，复制**环境 ID**；
-- [ ] 填入 `src/platform/wxConfig.ts` 的 `WX_CLOUD_ENV`；
+- [x] 开发者工具「云开发」开通环境，复制环境 ID；
+- [x] 填入 `src/platform/wxConfig.ts` 的 `WX_CLOUD_ENV`（已填 `cloud1-d2gmxvb5tfc8af3d8`）；
 - [ ] 右键 `wx/cloudfunctions/pizzaRank` → **上传并部署：云端安装依赖**；
 - [ ] 云开发控制台把 `pizza_rank_v1` 集合权限设为「仅管理端可写」；
 - [ ] **首发数据从零开始**：使用新环境，或清空/删除 `pizza_rank_v1`（不迁移体验版数据）；
