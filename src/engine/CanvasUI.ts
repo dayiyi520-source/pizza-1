@@ -241,6 +241,10 @@ export class CanvasUIManager {
     return this.activeButtonId === id;
   }
 
+  public clearActiveButton(): void {
+    this.activeButtonId = null;
+  }
+
   public isDraggingSlider(): boolean {
     return this.activeSliderId !== null;
   }

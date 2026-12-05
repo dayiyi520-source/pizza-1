@@ -11,7 +11,7 @@
 
 import { CLOUD_RANK_FUNCTION, CLOUD_RANK_TOP, WX_CLOUD_ENV } from './wxConfig';
 
-export type CloudRankCategory = 'STAGE' | 'CLASSIC' | 'CHALLENGE';
+export type CloudRankCategory = 'STAGE' | 'CLASSIC' | 'CHALLENGE' | 'WEEKLY';
 
 export interface CloudRankEntry {
   rank: number;
@@ -33,6 +33,7 @@ export type CloudRankStatus = 'ok' | 'disabled' | 'error';
 export interface CloudRankResult {
   status: CloudRankStatus;
   category: CloudRankCategory;
+  weekKey?: string;
   entries: CloudRankEntry[];
   /** 我的名次（1 起）；未上榜为 null */
   myRank: number | null;
@@ -48,6 +49,7 @@ export interface CloudRankResult {
 
 export interface CloudScorePayload {
   category: CloudRankCategory;
+  weekKey?: string;
   modeName?: string;
   alias: string;
   score: number;
@@ -65,12 +67,54 @@ export interface CloudSubmitResult {
   rank?: number;
 }
 
+export interface LabHotEntry {
+  code: string;
+  name: string;
+  alias: string;
+  likes: number;
+  plays: number;
+  likedByMe: boolean;
+  createdAt?: number;
+  updatedAt?: number;
+}
+
+export interface LabTopResult {
+  status: CloudRankStatus;
+  entries: LabHotEntry[];
+  localEntries?: LabHotEntry[];
+  message?: string;
+}
+
+export interface LabPublishResult {
+  ok: boolean;
+  localOnly?: boolean;
+  entry?: LabHotEntry;
+  message?: string;
+}
+
+export interface LabLikeResult {
+  ok: boolean;
+  alreadyLiked?: boolean;
+  likes?: number;
+  message?: string;
+}
+
+export interface LabPlayResult {
+  ok: boolean;
+  rateLimited?: boolean;
+  plays?: number;
+  message?: string;
+}
+
 export interface CloudStorageLike {
   get(key: string): string | null;
   set(key: string, value: string): void;
 }
 
 const CLOUD_ENV_PLACEHOLDER = 'REPLACE';
+const STORAGE_LAB_LOCAL_CODES = 'pizza_lab_local_codes_v1';
+const STORAGE_LAB_LIKED_CODES = 'pizza_lab_liked_v1';
+const MAX_LOCAL_LAB_CACHE = 20;
 
 function disabled(category: CloudRankCategory, message: string): CloudRankResult {
   return { status: 'disabled', category, entries: [], myRank: null, myBest: 0, total: 0, message };
@@ -109,12 +153,16 @@ export class CloudLeaderboard {
     return this.initOk;
   }
 
-  /** 上报一局成绩（云函数按 OPENID + category 保留个人最好成绩）。 */
+  /** 上报一局成绩（云函数按 OPENID + category / weekKey 保留个人最好成绩）。 */
   public async submit(payload: CloudScorePayload): Promise<CloudSubmitResult> {
+    const cleanWeek = payload.category === 'WEEKLY' ? sanitizeWeekKey(payload.weekKey) : '';
+    if (payload.category === 'WEEKLY' && !cleanWeek) {
+      return { ok: false, message: '周期无效' };
+    }
     if (!this.ensureInit()) {
       return { ok: false, message: this.isConfigured() ? '云服务不可用' : '云端榜未开通' };
     }
-    const res = await this.call<{ ok?: boolean; rank?: number; message?: string }>({
+    const req: Record<string, unknown> = {
       action: 'submit',
       category: payload.category,
       modeName: sanitizeModeName(payload.modeName),
@@ -125,7 +173,11 @@ export class CloudLeaderboard {
       accuracyPct: clampNumber(payload.accuracyPct),
       maxStage: clampNumber(payload.maxStage),
       totalStars: clampNumber(payload.totalStars),
-    });
+    };
+    if (payload.category === 'WEEKLY') {
+      req.weekKey = cleanWeek;
+    }
+    const res = await this.call<{ ok?: boolean; rank?: number; message?: string }>(req);
     if (!res.ok || !res.data) {
       return { ok: false, message: res.message };
     }
@@ -140,12 +192,40 @@ export class CloudLeaderboard {
   public async fetchTop(
     category: CloudRankCategory = 'CLASSIC',
     limit = CLOUD_RANK_TOP,
+    weekKey?: string,
   ): Promise<CloudRankResult> {
-    if (!this.ensureInit()) {
-      return disabled(
+    const cleanWeek = category === 'WEEKLY' ? sanitizeWeekKey(weekKey) : '';
+    if (category === 'WEEKLY' && !cleanWeek) {
+      return {
+        status: 'error',
         category,
-        this.isConfigured() ? '云服务不可用，请稍后重试' : '云端榜未开通，当前展示本地记录',
-      );
+        entries: [],
+        myRank: null,
+        myBest: 0,
+        total: 0,
+        message: '周期无效',
+      };
+    }
+    if (!this.ensureInit()) {
+      return {
+        ...disabled(
+          category,
+          this.isConfigured()
+            ? '云服务不可用，请稍后重试'
+            : category === 'WEEKLY'
+              ? '云端未开通，当前展示本地记录'
+              : '云端榜未开通，当前展示本地记录',
+        ),
+        weekKey: cleanWeek || undefined,
+      };
+    }
+    const req: Record<string, unknown> = {
+      action: 'top',
+      category,
+      limit: Math.max(1, Math.min(50, Math.floor(limit))),
+    };
+    if (category === 'WEEKLY') {
+      req.weekKey = cleanWeek;
     }
     const res = await this.call<{
       entries?: unknown[];
@@ -154,15 +234,13 @@ export class CloudLeaderboard {
       total?: number;
       myBestStage?: number;
       myBestStars?: number;
-    }>({
-      action: 'top',
-      category,
-      limit: Math.max(1, Math.min(50, Math.floor(limit))),
-    });
+      weekKey?: string;
+    }>(req);
     if (!res.ok || !res.data) {
       return {
         status: 'error',
         category,
+        weekKey: cleanWeek || undefined,
         entries: [],
         myRank: null,
         myBest: 0,
@@ -176,6 +254,7 @@ export class CloudLeaderboard {
     return {
       status: 'ok',
       category,
+      weekKey: cleanWeek || undefined,
       entries,
       myRank: typeof res.data.myRank === 'number' ? res.data.myRank : null,
       myBest: typeof res.data.myBest === 'number' ? res.data.myBest : 0,
@@ -183,6 +262,222 @@ export class CloudLeaderboard {
       myBestStars: typeof res.data.myBestStars === 'number' ? res.data.myBestStars : 0,
       total: typeof res.data.total === 'number' ? res.data.total : entries.length,
     };
+  }
+
+  /** 拉取热门挑战码 Top 20；未配置云环境时返回 disabled 且 entries 为空，本地记录通过 localEntries 返回。 */
+  public async labTop(limit = 20): Promise<LabTopResult> {
+    const localEntries = this.readLocalLabCodes();
+    if (!this.ensureInit()) {
+      return {
+        status: 'disabled',
+        entries: [],
+        localEntries,
+        message: '云端未开通，当前展示本地记录',
+      };
+    }
+
+    const res = await this.call<{ ok?: boolean; entries?: unknown[] }>({
+      action: 'labTop',
+      limit: Math.max(1, Math.min(20, Math.floor(limit))),
+    });
+    if (!res.ok || !res.data) {
+      return {
+        status: 'error',
+        entries: [],
+        localEntries,
+        message: res.message || '加载热门挑战码失败',
+      };
+    }
+
+    const likedSet = this.readLikedCodes();
+    const entries = Array.isArray(res.data.entries)
+      ? res.data.entries
+          .map((raw) => normalizeLabEntry(raw, likedSet))
+          .filter((item) => Boolean(item.code))
+      : [];
+    return { status: 'ok', entries };
+  }
+
+  /** 发布挑战码到热门池；未开通云端时写入本地缓存（最多 20 条，按 code 去重）。 */
+  public async labPublish(payload: {
+    code: string;
+    name: string;
+    alias: string;
+  }): Promise<LabPublishResult> {
+    const code = sanitizeChallengeCode(payload.code);
+    if (!code) return { ok: false, message: '挑战码格式无效' };
+    const name = sanitizeModeName(payload.name) || '趣味配方';
+    const alias = sanitizeAlias(payload.alias);
+
+    if (!this.ensureInit()) {
+      const entry = this.upsertLocalLabCode({ code, name, alias });
+      return {
+        ok: true,
+        localOnly: true,
+        entry,
+        message: '云端未开通，已保存至本地记录',
+      };
+    }
+
+    const res = await this.call<{ ok?: boolean; existed?: boolean; entry?: unknown; message?: string }>({
+      action: 'labPublish',
+      code,
+      name,
+      alias,
+    });
+    if (!res.ok || !res.data || res.data.ok === false) {
+      return { ok: false, message: res.message || res.data?.message || '发布失败' };
+    }
+    const likedSet = this.readLikedCodes();
+    const entry = res.data.entry ? normalizeLabEntry(res.data.entry, likedSet) : undefined;
+    return {
+      ok: true,
+      entry,
+      message: res.data.existed ? `该挑战码已收录：${code}` : `已发布到热门：${code}`,
+    };
+  }
+
+  /** 点赞热门挑战码（本地记录已赞 code 防止重复点击）。 */
+  public async labLike(rawCode: string): Promise<LabLikeResult> {
+    const code = sanitizeChallengeCode(rawCode);
+    if (!code) return { ok: false, message: '挑战码格式无效' };
+
+    const liked = this.readLikedCodes();
+    if (liked.has(code)) {
+      return { ok: false, alreadyLiked: true, message: '已经点过赞了' };
+    }
+
+    if (!this.ensureInit()) {
+      liked.add(code);
+      this.saveLikedCodes(liked);
+      const list = this.readLocalLabCodes();
+      let updatedLikes: number | undefined;
+      for (const item of list) {
+        if (item.code === code) {
+          item.likes += 1;
+          item.likedByMe = true;
+          item.updatedAt = Date.now();
+          updatedLikes = item.likes;
+          break;
+        }
+      }
+      this.saveLocalLabCodes(list);
+      return { ok: true, likes: updatedLikes, message: '已点赞' };
+    }
+
+    const res = await this.call<{ ok?: boolean; alreadyLiked?: boolean; likes?: number }>({
+      action: 'labLike',
+      code,
+    });
+    if (!res.ok || !res.data) {
+      return { ok: false, message: res.message || '点赞失败' };
+    }
+    if (res.data.alreadyLiked) {
+      liked.add(code);
+      this.saveLikedCodes(liked);
+      return { ok: false, alreadyLiked: true, likes: res.data.likes, message: '已经点过赞了' };
+    }
+    liked.add(code);
+    this.saveLikedCodes(liked);
+    return { ok: true, likes: res.data.likes, message: '点赞成功' };
+  }
+
+  /** 记录热门挑战码游玩次数（云端按 openid + code 每分钟限 1 次）。 */
+  public async labPlay(rawCode: string): Promise<LabPlayResult> {
+    const code = sanitizeChallengeCode(rawCode);
+    if (!code) return { ok: false, message: '挑战码格式无效' };
+
+    if (!this.ensureInit()) {
+      const list = this.readLocalLabCodes();
+      let plays: number | undefined;
+      for (const item of list) {
+        if (item.code === code) {
+          item.plays += 1;
+          item.updatedAt = Date.now();
+          plays = item.plays;
+          break;
+        }
+      }
+      if (plays !== undefined) this.saveLocalLabCodes(list);
+      return { ok: true, plays };
+    }
+
+    const res = await this.call<{ ok?: boolean; rateLimited?: boolean; plays?: number }>({
+      action: 'labPlay',
+      code,
+    });
+    if (!res.ok || !res.data) {
+      return { ok: false, message: res.message };
+    }
+    return {
+      ok: res.data.ok !== false,
+      rateLimited: res.data.rateLimited,
+      plays: res.data.plays,
+    };
+  }
+
+  public readLocalLabCodes(): LabHotEntry[] {
+    const raw = this.storage.get(STORAGE_LAB_LOCAL_CODES);
+    const likedSet = this.readLikedCodes();
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw) as unknown[];
+      if (!Array.isArray(parsed)) return [];
+      return parsed
+        .map((item) => normalizeLabEntry(item, likedSet))
+        .filter((item) => Boolean(item.code))
+        .sort((a, b) => b.likes - a.likes || b.plays - a.plays || (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+        .slice(0, MAX_LOCAL_LAB_CACHE);
+    } catch {
+      return [];
+    }
+  }
+
+  private saveLocalLabCodes(list: LabHotEntry[]): void {
+    const sorted = [...list]
+      .sort((a, b) => b.likes - a.likes || b.plays - a.plays || (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+      .slice(0, MAX_LOCAL_LAB_CACHE);
+    this.storage.set(STORAGE_LAB_LOCAL_CODES, JSON.stringify(sorted));
+  }
+
+  private upsertLocalLabCode(payload: { code: string; name: string; alias: string }): LabHotEntry {
+    const list = this.readLocalLabCodes();
+    const now = Date.now();
+    const existing = list.find((item) => item.code === payload.code);
+    if (existing) {
+      existing.updatedAt = now;
+      this.saveLocalLabCodes(list);
+      return existing;
+    }
+    const entry: LabHotEntry = {
+      code: payload.code,
+      name: payload.name,
+      alias: payload.alias,
+      likes: 0,
+      plays: 0,
+      likedByMe: this.readLikedCodes().has(payload.code),
+      createdAt: now,
+      updatedAt: now,
+    };
+    list.push(entry);
+    this.saveLocalLabCodes(list);
+    return entry;
+  }
+
+  public readLikedCodes(): Set<string> {
+    const raw = this.storage.get(STORAGE_LAB_LIKED_CODES);
+    if (!raw) return new Set();
+    try {
+      const parsed = JSON.parse(raw) as unknown[];
+      if (!Array.isArray(parsed)) return new Set();
+      return new Set(parsed.map((c) => sanitizeChallengeCode(c)).filter(Boolean));
+    } catch {
+      return new Set();
+    }
+  }
+
+  private saveLikedCodes(liked: Set<string>): void {
+    this.storage.set(STORAGE_LAB_LIKED_CODES, JSON.stringify(Array.from(liked).slice(-100)));
   }
 
   private async call<T>(data: Record<string, unknown>): Promise<{ ok: boolean; data?: T; message?: string }> {
@@ -216,6 +511,16 @@ function sanitizeModeName(value: unknown): string {
   return String(value ?? '').replace(/[\r\n\t]/g, ' ').trim().slice(0, 18);
 }
 
+function sanitizeChallengeCode(value: unknown): string {
+  const upper = String(value ?? '').trim().toUpperCase();
+  return /^PZ-[0-9A-Z]{6}([0-9A-Z]{3})?$/.test(upper) ? upper : '';
+}
+
+function sanitizeWeekKey(value: unknown): string {
+  const s = String(value ?? '').trim();
+  return /^\d{4}-W\d{2}$/.test(s) ? s : '';
+}
+
 function normalizeEntry(raw: unknown, idx: number, fallbackCategory: CloudRankCategory): CloudRankEntry {
   const item = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   return {
@@ -230,5 +535,20 @@ function normalizeEntry(raw: unknown, idx: number, fallbackCategory: CloudRankCa
     totalStars: clampNumber(item.totalStars),
     isMe: Boolean(item.isMe),
     timestamp: typeof item.timestamp === 'number' ? item.timestamp : undefined,
+  };
+}
+
+function normalizeLabEntry(raw: unknown, likedSet: Set<string>): LabHotEntry {
+  const item = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const code = sanitizeChallengeCode(item.code);
+  return {
+    code,
+    name: sanitizeModeName(item.name) || '趣味配方',
+    alias: sanitizeAlias(item.alias),
+    likes: clampNumber(item.likes),
+    plays: clampNumber(item.plays),
+    likedByMe: Boolean(item.likedByMe) || (code ? likedSet.has(code) : false),
+    createdAt: typeof item.createdAt === 'number' ? item.createdAt : undefined,
+    updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : undefined,
   };
 }

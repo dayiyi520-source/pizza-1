@@ -18,13 +18,18 @@ const db = cloud.database();
 const _ = db.command;
 
 const COLLECTION = 'pizza_rank_v1';
+const LAB_COLLECTION = 'pizza_lab_codes_v1';
 const MAX_SCORE = 1000000;
 const MAX_HEIGHT = 10000;
 const MAX_STAGE = 60;
 const MAX_STARS = 180;
-const ALLOWED_CATEGORIES = new Set(['STAGE', 'CLASSIC', 'CHALLENGE']);
+const MAX_LAB_COUNT = 10000000;
+const PLAY_RATE_LIMIT_MS = 60 * 1000;
+const ALLOWED_CATEGORIES = new Set(['STAGE', 'CLASSIC', 'CHALLENGE', 'WEEKLY']);
+const WEEK_KEY_REGEX = /^\d{4}-W\d{2}$/;
 
 let ensurePromise = null;
+let ensureLabPromise = null;
 
 function ensureCollection() {
   if (!ensurePromise) {
@@ -39,12 +44,31 @@ function ensureCollection() {
   return ensurePromise;
 }
 
+function ensureLabCollection() {
+  if (!ensureLabPromise) {
+    ensureLabPromise = db
+      .createCollection(LAB_COLLECTION)
+      .catch((err) => {
+        const msg = String((err && err.message) || err || '');
+        if (!/exist|already/i.test(msg)) console.warn('[pizzaRank] createLabCollection', msg);
+      });
+  }
+  return ensureLabPromise;
+}
+
 /**
- * 确定性文档 ID：同一 (openid, category) 永远对应同一条记录，避免并发写入产生重复。
+ * 确定性文档 ID：
+ * - 三榜按 (openid, category) 唯一；
+ * - WEEKLY 必须带 weekKey，避免跨周覆盖上周成绩。
  * 用 md5 压到 32 位，避免自定义 _id 过长（openid 本身约 28 字符）。
  */
-function deterministicDocId(openid, category) {
-  return crypto.createHash('md5').update(`${openid}_${category}`).digest('hex');
+function deterministicDocId(openid, category, weekKey) {
+  const raw = category === 'WEEKLY' ? `${openid}_WEEKLY_${weekKey}` : `${openid}_${category}`;
+  return crypto.createHash('md5').update(raw).digest('hex');
+}
+
+function labDocId(code) {
+  return crypto.createHash('md5').update(`lab_${code}`).digest('hex');
 }
 
 function clampInt(value, min, max) {
@@ -52,8 +76,13 @@ function clampInt(value, min, max) {
   return Math.min(max, Math.max(min, Number.isFinite(n) ? n : 0));
 }
 
-/** 闯关榜按 关卡→星数→分数 复合排名；其他榜按分数。 */
-async function computeRank(col, category, doc) {
+function cleanWeekKey(value) {
+  const s = String(value || '').trim();
+  return WEEK_KEY_REGEX.test(s) ? s : '';
+}
+
+/** 闯关榜按 关卡→星数→分数 复合排名；其他榜按分数（WEEKLY 仅限指定 weekKey）。 */
+async function computeRank(col, category, doc, weekKey) {
   if (category === 'STAGE') {
     const maxStage = clampInt(doc && doc.maxStage, 0, MAX_STAGE);
     const totalStars = clampInt(doc && doc.totalStars, 0, MAX_STARS);
@@ -66,7 +95,8 @@ async function computeRank(col, category, doc) {
     return (betterStage.total || 0) + (betterStars.total || 0) + (betterScore.total || 0) + 1;
   }
   const score = clampInt(doc && doc.score, 0, MAX_SCORE);
-  const better = await col.where({ category, score: _.gt(score) }).count();
+  const filter = category === 'WEEKLY' ? { category, weekKey, score: _.gt(score) } : { category, score: _.gt(score) };
+  const better = await col.where(filter).count();
   return (better.total || 0) + 1;
 }
 
@@ -86,140 +116,333 @@ function cleanModeName(value, category) {
   if (raw) return raw;
   if (category === 'STAGE') return '主厨闯关';
   if (category === 'CHALLENGE') return '趣味挑战';
+  if (category === 'WEEKLY') return '本周主题';
   return '经典无尽';
 }
 
+function cleanChallengeCode(value) {
+  const upper = String(value || '').trim().toUpperCase();
+  if (/^PZ-[0-9A-Z]{6}([0-9A-Z]{3})?$/.test(upper)) {
+    return upper;
+  }
+  return '';
+}
+
+function cleanLabName(value) {
+  const sanitized = String(value || '')
+    .replace(/[\x00-\x1f<>'"`;\\]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 18);
+  return sanitized || '趣味配方';
+}
+
+function serializeLabEntry(item, openid) {
+  const likesBy = Array.isArray(item && item.likesBy) ? item.likesBy : [];
+  return {
+    code: cleanChallengeCode(item && item.code),
+    name: cleanLabName(item && item.name),
+    alias: cleanAlias(item && item.alias),
+    likes: clampInt(item && item.likes, 0, MAX_LAB_COUNT),
+    plays: clampInt(item && item.plays, 0, MAX_LAB_COUNT),
+    likedByMe: Boolean(openid && likesBy.includes(openid)),
+    createdAt: Number(item && item.createdAt) || 0,
+    updatedAt: Number(item && item.updatedAt) || 0,
+  };
+}
+
 exports.main = async (event = {}) => {
-  const wxCtx = cloud.getWXContext();
-  const openid = wxCtx.OPENID;
-  if (!openid) return { error: '无法识别玩家身份' };
+  try {
+    const wxCtx = cloud.getWXContext();
+    const openid = wxCtx.OPENID;
+    if (!openid) return { error: '无法识别玩家身份' };
 
-  await ensureCollection();
-  const col = db.collection(COLLECTION);
-  const category = cleanCategory(event.category);
+    const action = String(event.action || '');
 
-  if (event.action === 'submit') {
-    const score = clampInt(event.score, 0, MAX_SCORE);
-    const height = clampInt(event.height, 0, MAX_HEIGHT);
-    const maxCombo = clampInt(event.maxCombo, 0, MAX_HEIGHT);
-    const accuracyPct = clampInt(event.accuracyPct, 0, 100);
-    const submitMaxStage = clampInt(event.maxStage, 0, MAX_STAGE);
-    const submitStars = clampInt(event.totalStars, 0, MAX_STARS);
-    const alias = cleanAlias(event.alias);
-    const modeName = cleanModeName(event.modeName, category);
+    if (action === 'labTop') {
+      await ensureLabCollection();
+      const labCol = db.collection(LAB_COLLECTION);
+      const limit = clampInt(event.limit == null ? 20 : event.limit, 1, 20);
+      const res = await labCol
+        .orderBy('likes', 'desc')
+        .orderBy('plays', 'desc')
+        .orderBy('updatedAt', 'desc')
+        .limit(limit)
+        .get();
+      const entries = (res.data || [])
+        .map((item) => serializeLabEntry(item, openid))
+        .filter((item) => Boolean(item.code));
+      return { ok: true, entries };
+    }
 
-    // 一局无效成绩不上报
-    if (score <= 0 && height <= 0) return { ok: false, message: '无效成绩' };
+    if (action === 'labPublish') {
+      const code = cleanChallengeCode(event.code);
+      if (!code) return { error: '挑战码格式无效' };
+      const name = cleanLabName(event.name);
+      const alias = cleanAlias(event.alias);
+      const now = Date.now();
 
-    // 云函数属于管理端：写入的记录不会自动带 _openid，且 _openid 不可自定义；
-    // 身份统一存在自定义字段 openid 上。
-    const existing = await col.where({ openid, category }).limit(1).get();
-    const old = existing.data && existing.data[0];
+      await ensureLabCollection();
+      const labCol = db.collection(LAB_COLLECTION);
+      const docId = labDocId(code);
+      const existing = await labCol.where({ code }).limit(1).get();
+      const old = existing.data && existing.data[0];
 
-    // 闯关进度只增不减；分数只保留个人最高
-    const oldMaxStage = clampInt(old && old.maxStage, 0, MAX_STAGE);
-    const oldStars = clampInt(old && old.totalStars, 0, MAX_STARS);
-    const oldScore = clampInt(old && old.score, 0, MAX_SCORE);
-    const nextMaxStage = category === 'STAGE' ? Math.max(oldMaxStage, submitMaxStage) : 0;
-    const nextStars = category === 'STAGE' ? Math.max(oldStars, submitStars) : 0;
-    const nextScore = Math.max(oldScore, score);
+      const docData = {
+        code,
+        name: old ? cleanLabName(old.name) : name,
+        alias: old ? cleanAlias(old.alias) : alias,
+        openid: old && old.openid ? old.openid : openid,
+        likes: old ? clampInt(old.likes, 0, MAX_LAB_COUNT) : 0,
+        plays: old ? clampInt(old.plays, 0, MAX_LAB_COUNT) : 0,
+        likesBy: old && Array.isArray(old.likesBy) ? old.likesBy : [],
+        playLimits: old && old.playLimits && typeof old.playLimits === 'object' ? old.playLimits : {},
+        createdAt: old ? Number(old.createdAt) || now : now,
+        updatedAt: now,
+      };
 
-    if (
-      old &&
-      nextMaxStage === oldMaxStage &&
-      nextStars === oldStars &&
-      nextScore === oldScore
-    ) {
-      const rank = await computeRank(col, category, {
+      if (!old) {
+        try {
+          await labCol.doc(docId).set({ data: docData });
+        } catch (err) {
+          console.warn('[pizzaRank] labPublish set fallback', String((err && err.message) || err || ''));
+          await labCol.add({ data: docData });
+        }
+      } else if (old._id) {
+        await labCol.doc(old._id).update({ data: { updatedAt: now } });
+      }
+
+      return {
+        ok: true,
+        existed: Boolean(old),
+        entry: serializeLabEntry(docData, openid),
+      };
+    }
+
+    if (action === 'labLike') {
+      const code = cleanChallengeCode(event.code);
+      if (!code) return { error: '挑战码格式无效' };
+
+      await ensureLabCollection();
+      const labCol = db.collection(LAB_COLLECTION);
+      const existing = await labCol.where({ code }).limit(1).get();
+      const doc = existing.data && existing.data[0];
+      if (!doc) return { error: '挑战码不存在' };
+
+      const likesBy = Array.isArray(doc.likesBy) ? doc.likesBy : [];
+      const currentLikes = clampInt(doc.likes, 0, MAX_LAB_COUNT);
+      if (likesBy.includes(openid)) {
+        return { ok: false, alreadyLiked: true, likes: currentLikes };
+      }
+
+      const nextLikes = currentLikes + 1;
+      const now = Date.now();
+      await labCol.doc(doc._id).update({
+        data: {
+          likes: _.inc(1),
+          likesBy: _.push(openid),
+          updatedAt: now,
+        },
+      });
+      return { ok: true, alreadyLiked: false, likes: nextLikes };
+    }
+
+    if (action === 'labPlay') {
+      const code = cleanChallengeCode(event.code);
+      if (!code) return { error: '挑战码格式无效' };
+
+      await ensureLabCollection();
+      const labCol = db.collection(LAB_COLLECTION);
+      const existing = await labCol.where({ code }).limit(1).get();
+      const doc = existing.data && existing.data[0];
+      if (!doc) return { ok: false, message: '挑战码不存在' };
+
+      const now = Date.now();
+      const oldLimits = doc.playLimits && typeof doc.playLimits === 'object' ? doc.playLimits : {};
+      const lastPlayed = Number(oldLimits[openid] || 0);
+      const currentPlays = clampInt(doc.plays, 0, MAX_LAB_COUNT);
+
+      if (lastPlayed > 0 && now - lastPlayed < PLAY_RATE_LIMIT_MS) {
+        return { ok: true, rateLimited: true, plays: currentPlays };
+      }
+
+      const nextLimits = {};
+      for (const [k, ts] of Object.entries(oldLimits)) {
+        if (now - Number(ts) < PLAY_RATE_LIMIT_MS) {
+          nextLimits[k] = Number(ts);
+        }
+      }
+      nextLimits[openid] = now;
+
+      await labCol.doc(doc._id).update({
+        data: {
+          plays: _.inc(1),
+          playLimits: nextLimits,
+          updatedAt: now,
+        },
+      });
+      return { ok: true, rateLimited: false, plays: currentPlays + 1 };
+    }
+
+    await ensureCollection();
+    const col = db.collection(COLLECTION);
+    const category = cleanCategory(event.category);
+
+    if (action === 'submit') {
+      const weekKey = category === 'WEEKLY' ? cleanWeekKey(event.weekKey) : '';
+      if (category === 'WEEKLY' && !weekKey) {
+        return { error: '周期无效' };
+      }
+
+      const score = clampInt(event.score, 0, MAX_SCORE);
+      const height = clampInt(event.height, 0, MAX_HEIGHT);
+      const maxCombo = clampInt(event.maxCombo, 0, MAX_HEIGHT);
+      const accuracyPct = clampInt(event.accuracyPct, 0, 100);
+      const submitMaxStage = clampInt(event.maxStage, 0, MAX_STAGE);
+      const submitStars = clampInt(event.totalStars, 0, MAX_STARS);
+      const alias = cleanAlias(event.alias);
+      const modeName = cleanModeName(event.modeName, category);
+
+      // 一局无效成绩不上报
+      if (score <= 0 && height <= 0) return { ok: false, message: '无效成绩' };
+
+      // 云函数属于管理端：写入的记录不会自动带 _openid，且 _openid 不可自定义；
+      // 身份统一存在自定义字段 openid 上。WEEKLY 按 (openid, category, weekKey) 隔离。
+      const existingQuery =
+        category === 'WEEKLY' ? { openid, category, weekKey } : { openid, category };
+      const existing = await col.where(existingQuery).limit(1).get();
+      const old = existing.data && existing.data[0];
+
+      // 闯关进度只增不减；分数只保留个人最高
+      const oldMaxStage = clampInt(old && old.maxStage, 0, MAX_STAGE);
+      const oldStars = clampInt(old && old.totalStars, 0, MAX_STARS);
+      const oldScore = clampInt(old && old.score, 0, MAX_SCORE);
+      const nextMaxStage = category === 'STAGE' ? Math.max(oldMaxStage, submitMaxStage) : 0;
+      const nextStars = category === 'STAGE' ? Math.max(oldStars, submitStars) : 0;
+      const nextScore = Math.max(oldScore, score);
+
+      if (
+        old &&
+        nextMaxStage === oldMaxStage &&
+        nextStars === oldStars &&
+        nextScore === oldScore
+      ) {
+        const rank = await computeRank(
+          col,
+          category,
+          {
+            maxStage: nextMaxStage,
+            totalStars: nextStars,
+            score: nextScore,
+          },
+          weekKey,
+        );
+        return { ok: true, category, weekKey: weekKey || undefined, rank, message: '个人最好成绩未变化' };
+      }
+
+      const doc = {
+        openid,
+        category,
+        modeName,
+        alias,
+        score: nextScore,
+        height,
+        maxCombo,
+        accuracyPct,
         maxStage: nextMaxStage,
         totalStars: nextStars,
-        score: nextScore,
-      });
-      return { ok: true, category, rank, message: '个人最好成绩未变化' };
-    }
-
-    const doc = {
-      openid,
-      category,
-      modeName,
-      alias,
-      score: nextScore,
-      height,
-      maxCombo,
-      accuracyPct,
-      maxStage: nextMaxStage,
-      totalStars: nextStars,
-      updatedAt: Date.now(),
-    };
-
-    // 幂等写入：确定性 _id + set（不存在则插入，存在则整体覆盖），不受并发影响
-    const docId = deterministicDocId(openid, category);
-    try {
-      await col.doc(docId).set({
-        data: { ...doc, createdAt: old ? Number(old.createdAt) || Date.now() : Date.now() },
-      });
-    } catch (err) {
-      // set 个别基础库不支持时回退到 update/add
-      console.warn('[pizzaRank] set failed, fallback', String((err && err.message) || err || ''));
-      if (old && old._id) {
-        await col.doc(old._id).update({ data: doc });
-      } else {
-        await col.add({ data: { ...doc, createdAt: Date.now() } });
+        updatedAt: Date.now(),
+      };
+      if (category === 'WEEKLY') {
+        doc.weekKey = weekKey;
       }
+
+      // 幂等写入：确定性 _id + set（不存在则插入，存在则整体覆盖），不受并发影响
+      const docId = deterministicDocId(openid, category, weekKey);
+      try {
+        await col.doc(docId).set({
+          data: { ...doc, createdAt: old ? Number(old.createdAt) || Date.now() : Date.now() },
+        });
+      } catch (err) {
+        // set 个别基础库不支持时回退到 update/add
+        console.warn('[pizzaRank] set failed, fallback', String((err && err.message) || err || ''));
+        if (old && old._id) {
+          await col.doc(old._id).update({ data: doc });
+        } else {
+          await col.add({ data: { ...doc, createdAt: Date.now() } });
+        }
+      }
+      const rank = await computeRank(col, category, doc, weekKey);
+      return { ok: true, category, weekKey: weekKey || undefined, rank };
     }
-    const rank = await computeRank(col, category, doc);
-    return { ok: true, category, rank };
+
+    if (action === 'top') {
+      const weekKey = category === 'WEEKLY' ? cleanWeekKey(event.weekKey) : '';
+      if (category === 'WEEKLY' && !weekKey) {
+        return { error: '周期无效' };
+      }
+
+      const limit = clampInt(event.limit == null ? 20 : event.limit, 1, 50);
+      const listFilter = category === 'WEEKLY' ? { category, weekKey } : { category };
+      const mineFilter =
+        category === 'WEEKLY' ? { openid, category, weekKey } : { openid, category };
+
+      const base = col.where(listFilter);
+      const ranked =
+        category === 'STAGE'
+          ? base
+              .orderBy('maxStage', 'desc')
+              .orderBy('totalStars', 'desc')
+              .orderBy('score', 'desc')
+              .orderBy('height', 'desc')
+          : base.orderBy('score', 'desc').orderBy('height', 'desc');
+      const topRes = await ranked.limit(limit).get();
+      const entries = (topRes.data || []).map((item, idx) => ({
+        rank: idx + 1,
+        category,
+        modeName: cleanModeName(item.modeName, category),
+        alias: cleanAlias(item.alias),
+        score: clampInt(item.score, 0, MAX_SCORE),
+        height: clampInt(item.height, 0, MAX_HEIGHT),
+        maxStage: clampInt(item.maxStage, 0, MAX_STAGE),
+        totalStars: clampInt(item.totalStars, 0, MAX_STARS),
+        accuracyPct: clampInt(item.accuracyPct, 0, 100),
+        isMe: item.openid === openid,
+        timestamp: Number(item.updatedAt) || undefined,
+      }));
+
+      const mineRes = await col.where(mineFilter).limit(1).get();
+      const mine = mineRes.data && mineRes.data[0];
+      const myBest = mine ? clampInt(mine.score, 0, MAX_SCORE) : 0;
+      const myBestStage = mine ? clampInt(mine.maxStage, 0, MAX_STAGE) : 0;
+      const myBestStars = mine ? clampInt(mine.totalStars, 0, MAX_STARS) : 0;
+      const myRank = mine
+        ? await computeRank(
+            col,
+            category,
+            {
+              maxStage: myBestStage,
+              totalStars: myBestStars,
+              score: myBest,
+            },
+            weekKey,
+          )
+        : null;
+      const totalCount = await col.where(listFilter).count();
+      return {
+        category,
+        weekKey: weekKey || undefined,
+        entries,
+        myRank,
+        myBest,
+        myBestStage,
+        myBestStars,
+        total: totalCount.total || 0,
+      };
+    }
+
+    return { error: '未知操作' };
+  } catch (err) {
+    return { error: String((err && err.message) || err || '云端服务异常') };
   }
-
-  if (event.action === 'top') {
-    const limit = clampInt(event.limit == null ? 20 : event.limit, 1, 50);
-    const base = col.where({ category });
-    const ranked =
-      category === 'STAGE'
-        ? base
-            .orderBy('maxStage', 'desc')
-            .orderBy('totalStars', 'desc')
-            .orderBy('score', 'desc')
-            .orderBy('height', 'desc')
-        : base.orderBy('score', 'desc').orderBy('height', 'desc');
-    const topRes = await ranked.limit(limit).get();
-    const entries = (topRes.data || []).map((item, idx) => ({
-      rank: idx + 1,
-      category,
-      modeName: cleanModeName(item.modeName, category),
-      alias: cleanAlias(item.alias),
-      score: clampInt(item.score, 0, MAX_SCORE),
-      height: clampInt(item.height, 0, MAX_HEIGHT),
-      maxStage: clampInt(item.maxStage, 0, MAX_STAGE),
-      totalStars: clampInt(item.totalStars, 0, MAX_STARS),
-      accuracyPct: clampInt(item.accuracyPct, 0, 100),
-      isMe: item.openid === openid,
-      timestamp: Number(item.updatedAt) || undefined,
-    }));
-
-    const mineRes = await col.where({ openid, category }).limit(1).get();
-    const mine = mineRes.data && mineRes.data[0];
-    const myBest = mine ? clampInt(mine.score, 0, MAX_SCORE) : 0;
-    const myBestStage = mine ? clampInt(mine.maxStage, 0, MAX_STAGE) : 0;
-    const myBestStars = mine ? clampInt(mine.totalStars, 0, MAX_STARS) : 0;
-    const myRank = mine
-      ? await computeRank(col, category, {
-          maxStage: myBestStage,
-          totalStars: myBestStars,
-          score: myBest,
-        })
-      : null;
-    const totalCount = await col.where({ category }).count();
-    return {
-      category,
-      entries,
-      myRank,
-      myBest,
-      myBestStage,
-      myBestStars,
-      total: totalCount.total || 0,
-    };
-  }
-
-  return { error: '未知操作' };
 };

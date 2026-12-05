@@ -90,6 +90,16 @@ export class PizzaTowerGame {
           } else if (this.core.state === 'SCORE_CARD') {
             this.platform.playSound('click');
             this.core.closeScoreCard();
+          } else if (this.core.state === 'DAILY_SIGNIN') {
+            this.platform.playSound('click');
+            this.core.closeSigninModal();
+          } else if (this.core.state === 'CHAPTER_STORY') {
+            this.platform.playSound('click');
+            if (this.core.chapterStoryView.mode === 'detail') {
+              this.core.closeChapterStory();
+            } else {
+              this.core.closeStoryList();
+            }
           } else if (this.core.state === 'CODE_INPUT') {
             if (this.core.previousState === 'LAB') this.core.state = 'LAB';
             else this.core.returnToTitle();

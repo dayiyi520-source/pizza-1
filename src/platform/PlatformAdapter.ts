@@ -28,12 +28,26 @@ import {
   CloudRankResult,
   CloudScorePayload,
   CloudSubmitResult,
+  LabHotEntry,
+  LabLikeResult,
+  LabPlayResult,
+  LabPublishResult,
+  LabTopResult,
 } from './CloudLeaderboard';
 
 export { SOUND_NAMES } from './AudioEngine';
 export type { SoundName, SoundOptions } from './AudioEngine';
 export type { AdPlacement, AdResult, InterstitialScene, WebAdHandler } from './AdService';
-export type { CloudRankResult, CloudScorePayload, CloudSubmitResult } from './CloudLeaderboard';
+export type {
+  CloudRankResult,
+  CloudScorePayload,
+  CloudSubmitResult,
+  LabHotEntry,
+  LabLikeResult,
+  LabPlayResult,
+  LabPublishResult,
+  LabTopResult,
+} from './CloudLeaderboard';
 export { WX_AD_UNITS, WX_GAME_CLUB_OPENLINK } from './wxConfig';
 
 export const LOGICAL_WIDTH = 375;
@@ -153,7 +167,12 @@ export interface IPlatformAdapter {
   /** 云端排行榜：未配置云开发环境时返回 false，UI 会显示"未开通"。 */
   cloudLeaderboardEnabled(): boolean;
   cloudSubmitScore(payload: CloudScorePayload): Promise<CloudSubmitResult>;
-  cloudGetTop(category?: CloudRankCategory, limit?: number): Promise<CloudRankResult>;
+  cloudGetTop(category?: CloudRankCategory, limit?: number, weekKey?: string): Promise<CloudRankResult>;
+  cloudLabTop(limit?: number): Promise<LabTopResult>;
+  cloudLabPublish(payload: { code: string; name: string; alias: string }): Promise<LabPublishResult>;
+  cloudLabLike(code: string): Promise<LabLikeResult>;
+  cloudLabPlay(code: string): Promise<LabPlayResult>;
+  readLocalLikedLabCodes(): Set<string>;
   playSound(name: SoundName, options?: SoundOptions): void;
   setMuted(muted: boolean): void;
   isMuted(): boolean;
@@ -784,13 +803,22 @@ export class PlatformAdapter implements IPlatformAdapter {
   }
 
   public vibrate(type: 'light' | 'medium' | 'heavy' = 'light'): void {
-    if (!this.isWeChat || typeof wx === 'undefined') return;
-    const wxApi = wx as WxApi;
-    if (typeof wxApi.vibrateShort !== 'function') return;
-    try {
-      wxApi.vibrateShort({ type });
-    } catch {
-      // 部分机型/设置下震动不可用，静默忽略
+    if (this.isWeChat && typeof wx !== 'undefined') {
+      const wxApi = wx as WxApi;
+      if (typeof wxApi.vibrateShort !== 'function') return;
+      try {
+        wxApi.vibrateShort({ type });
+      } catch {
+        // 部分机型/设置下震动不可用，静默忽略
+      }
+      return;
+    }
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      try {
+        navigator.vibrate(type === 'heavy' ? 50 : type === 'medium' ? 24 : 12);
+      } catch {
+        // ignore
+      }
     }
   }
 
@@ -833,8 +861,36 @@ export class PlatformAdapter implements IPlatformAdapter {
     return this.cloud.submit(payload);
   }
 
-  public cloudGetTop(category?: CloudRankCategory, limit?: number): Promise<CloudRankResult> {
-    return this.cloud.fetchTop(category, limit);
+  public cloudGetTop(
+    category?: CloudRankCategory,
+    limit?: number,
+    weekKey?: string,
+  ): Promise<CloudRankResult> {
+    return this.cloud.fetchTop(category, limit, weekKey);
+  }
+
+  public cloudLabTop(limit?: number): Promise<LabTopResult> {
+    return this.cloud.labTop(limit);
+  }
+
+  public cloudLabPublish(payload: {
+    code: string;
+    name: string;
+    alias: string;
+  }): Promise<LabPublishResult> {
+    return this.cloud.labPublish(payload);
+  }
+
+  public cloudLabLike(code: string): Promise<LabLikeResult> {
+    return this.cloud.labLike(code);
+  }
+
+  public cloudLabPlay(code: string): Promise<LabPlayResult> {
+    return this.cloud.labPlay(code);
+  }
+
+  public readLocalLikedLabCodes(): Set<string> {
+    return this.cloud.readLikedCodes();
   }
 
   public async copyToClipboard(text: string): Promise<boolean> {

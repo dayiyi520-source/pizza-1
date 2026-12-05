@@ -10,8 +10,19 @@
  * 运行：npm run smoke
  */
 
+import { createRequire } from 'node:module';
 import { PlatformAdapter } from '../src/platform/PlatformAdapter';
-import { BOOSTER_AD_DAILY_CAP, CAMPAIGN_STAGES, FREE_DAILY_BOOSTERS, GameCore } from '../src/engine/GameCore';
+import { CloudLeaderboard } from '../src/platform/CloudLeaderboard';
+import {
+  BOOSTER_AD_DAILY_CAP,
+  CAMPAIGN_STAGES,
+  FREE_DAILY_BOOSTERS,
+  GameCore,
+  getIsoWeekKey,
+  PLATTER_WORLD_Y,
+  STACK_STEP_Y,
+  WORLD_CENTER_X,
+} from '../src/engine/GameCore';
 import { GameRenderer } from '../src/engine/GameRenderer';
 import { ResourceManager } from '../src/engine/ResourceManager';
 import { AdService } from '../src/platform/AdService';
@@ -470,9 +481,30 @@ console.log('\n[1b] 返回主页清理残留');
     '今日订单不进入任何玩家榜单',
   );
 
-  // 触感反馈与倒塌两段式（慢动作 → 炸开）
-  adapter.vibrate('light');
-  check(harness.vibrations.includes('light'), '震动接口调用轻震');
+  // 触感反馈（Perfect 轻震 / 倒塌重震）与倒塌两段式（慢动作 → 炸开冲击特效）
+  harness.vibrations.length = 0;
+  core.startClassicGame();
+  core.combo = 5;
+  core.fallingPizza = {
+    active: true,
+    flavorIndex: 0,
+    x: WORLD_CENTER_X,
+    y: PLATTER_WORLD_Y + 2,
+    vy: 120,
+    vx: 0,
+    rotation: 0,
+    vRot: 0,
+    missed: false,
+    doomed: false,
+  };
+  core.update(0.02);
+  check(
+    harness.vibrations.length > 0 && harness.vibrations.every((v) => v === 'light'),
+    'Perfect 落盘触发轻震且高连击时不被重震覆盖',
+    JSON.stringify(harness.vibrations),
+  );
+
+  harness.vibrations.length = 0;
   core.startClassicGame();
   core.stack = Array.from({ length: 6 }, (_, i) => ({
     id: i + 1,
@@ -484,6 +516,8 @@ console.log('\n[1b] 返回主页清理残留');
     isPerfect: false,
     squash: 0,
     squashVel: 0,
+    bounceY: 0,
+    bounceVel: 0,
     localTilt: 0,
     localTiltVel: 0,
     targetTilt: 0,
@@ -500,13 +534,21 @@ console.log('\n[1b] 返回主页清理残留');
   const slowY = core.stack[0].fallY;
   core.update(0.05);
   check(core.stack[0].fallY - slowY < 3, '慢动作期间下坠位移被放慢');
+  harness.vibrations.length = 0;
   for (let i = 0; i < 4; i++) core.update(0.05);
   check(core.collapseStage === 1, '砸中后配料爆开');
+  check(harness.vibrations.includes('heavy'), '整塔爆开冲击波触发重震');
   check(Math.abs(core.stack[0].fallVx) < 60, '披萨块不飞出画面（保留塔形）');
   check(
-    core.particles.some((p) => p.shape === 'circle') && core.particles.some((p) => p.shape === 'crumb'),
-    '爆开时喷出奶酪球与配料碎屑',
+    core.particles.some((p) => p.shape === 'circle') &&
+      core.particles.some((p) => p.shape === 'crumb') &&
+      core.particles.some((p) => p.shape === 'spark') &&
+      core.particles.some((p) => p.shape === 'crust') &&
+      core.rings.some((r) => Boolean(r.circular)) &&
+      core.collapseFlashTimer > 0,
+    '爆开时喷出奶酪球/配料碎屑/高速火花/金黄脆边与圆形冲击波及核心闪光',
   );
+  renderer.render();
 
   // 失败预判：最后一块还没落地、但已明显偏离塔顶时，提前进入慢动作
   const doomedCore = new GameCore(adapter);
@@ -526,6 +568,27 @@ console.log('\n[1b] 返回主页清理残留');
   };
   doomedCore.update(0.016);
   check(doomedCore.fallingPizza.doomed === true, '落点明显偏离时提前判定失败并进入慢动作');
+
+  // 物理微弹跳反弹与精准连击规则测试
+  const comboCore = new GameCore(adapter);
+  comboCore.startClassicGame();
+  (comboCore as unknown as { handlePizzaLanding(dx: number, off: number, ty: number): void }).handlePizzaLanding(0, 0, 500);
+  check(comboCore.combo === 1, '第1块披萨完美落盘 combo=1');
+  check((comboCore.stack[0].bounceVel ?? 0) < 0, '落盘产生物理向上微反弹初速度 (bounceVel < 0)');
+
+  (comboCore as unknown as { handlePizzaLanding(dx: number, off: number, ty: number): void }).handlePizzaLanding(0, 0, 480);
+  check(comboCore.combo === 2, '第2块精准叠放触发连击 combo=2');
+  check(comboCore.comboScaleTimer > 0, '连击触发缩放打击感动画 (comboScaleTimer > 0)');
+  check(comboCore.comboDisplayTimer > 0, '连击常驻计时器激活 (comboDisplayTimer > 0)');
+  check(comboCore.maxCombo === 2, '最大连击记录更新为 2');
+
+  (comboCore as unknown as { handlePizzaLanding(dx: number, off: number, ty: number): void }).handlePizzaLanding(14, 0, 460);
+  check(comboCore.combo === 3, '第3块 Great 精准叠放连击累加 combo=3');
+
+  // 普通偏心落盘（deltaX=26 > 21）不应算连击，且中断连击
+  (comboCore as unknown as { handlePizzaLanding(dx: number, off: number, ty: number): void }).handlePizzaLanding(26, 0, 440);
+  check(comboCore.combo === 0, '普通偏心落盘不算连击且中断连击 (combo=0)');
+  check(comboCore.comboDisplayTimer === 0, '连击徽章计时器归零');
 
   adapter.destroy();
 }
@@ -867,6 +930,717 @@ const adStorage = {
   check((await webAds.showRewarded('revive', 'x')) === 'rewarded', 'Web 模拟广告：true → rewarded');
   webAds.setWebHandler(async () => false);
   check((await webAds.showRewarded('revive', 'x')) === 'cancelled', 'Web 模拟广告：false → cancelled');
+}
+
+// ---------------------------------------------------------------------------
+// 4) 趣味工坊：今日怪物理局
+// ---------------------------------------------------------------------------
+
+console.log('\n[4] 趣味工坊：今日怪物理局');
+{
+  const harness = createWxHarness(profiles[0]);
+  let cloudSubmitCalls = 0;
+  (harness.api as Record<string, unknown>).cloud = {
+    init: () => {},
+    callFunction: (opts: { data?: { action?: string } }) => {
+      if (opts?.data?.action === 'submit') cloudSubmitCalls += 1;
+      return Promise.resolve({ result: { ok: true } });
+    },
+  };
+  installWx(harness.api);
+
+  const adapter = new PlatformAdapter();
+  const labCore = new GameCore(adapter);
+
+  const dayA1 = labCore.getTodayLabRecipe('2026-12-05');
+  const dayA2 = labCore.getTodayLabRecipe('2026-12-05');
+  check(
+    dayA1.recipe.id === dayA2.recipe.id && dayA1.code === dayA2.code,
+    '今日怪物理配方同一天多次获取保持稳定一致',
+    dayA1.recipe.id,
+  );
+
+  const dayIds = new Set<string>();
+  for (let d = 1; d <= 12; d++) {
+    const dateStr = `2026-12-${String(d).padStart(2, '0')}`;
+    dayIds.add(labCore.getTodayLabRecipe(dateStr).recipe.id);
+  }
+  check(dayIds.size >= 4, '今日怪物理配方跨天可自动切换不同主题', `unique=${dayIds.size}`);
+
+  const prevDailyPlays = labCore.labDaily.plays;
+  const prevOrderClaimed = labCore.dailyState.claimed;
+  labCore.startTodayLabRecipe();
+  check(
+    labCore.state === 'PLAYING' &&
+      labCore.isLabDailyRun === true &&
+      labCore.activeModeName.startsWith('今日怪物理 · ') &&
+      labCore.challengeTarget === null &&
+      labCore.getCurrentCloudCategory() === null &&
+      labCore.labDaily.plays === prevDailyPlays + 1 &&
+      labCore.dailyState.claimed === prevOrderClaimed,
+    'startTodayLabRecipe 正确开局、不设好友目标、不进云端分类且独立记录今日游玩次数',
+    labCore.activeModeName,
+  );
+
+  for (let i = 0; i < 5; i++) {
+    (labCore as unknown as { handlePizzaLanding(dx: number, off: number, ty: number): void }).handlePizzaLanding(
+      0,
+      0,
+      500 - i * 18,
+    );
+  }
+  const beforeLeaderboardLen = labCore.leaderboard.length;
+  (labCore as unknown as { finishGameOver(): void }).finishGameOver();
+  check(
+    labCore.state === 'GAME_OVER' &&
+      labCore.leaderboard.length === beforeLeaderboardLen &&
+      cloudSubmitCalls === 0,
+    '今日怪物理局结算不写入本地三榜、不上报云端',
+    `lb=${labCore.leaderboard.length}, cloud=${cloudSubmitCalls}`,
+  );
+  check(
+    labCore.labDailyTipShown === true && labCore.toastMessage.includes('高级调参'),
+    '今日怪物理局达 5 层结算后弹出高级调参轻提示',
+    labCore.toastMessage,
+  );
+
+  adapter.destroy();
+}
+
+// ---------------------------------------------------------------------------
+// 5) 趣味工坊：8 张配方卡与双视图
+// ---------------------------------------------------------------------------
+
+console.log('\n[5] 趣味工坊：8 张配方卡与双视图');
+{
+  const harness = createWxHarness(profiles[0]);
+  installWx(harness.api);
+  const adapter = new PlatformAdapter();
+  const recipeCore = new GameCore(adapter);
+
+  check(
+    recipeCore.recipeCards.length === 8,
+    '配方卡数量扩展至 8 张',
+    `count=${recipeCore.recipeCards.length}`,
+  );
+
+  let allClamped = true;
+  let allModesValid = true;
+  let allStartable = true;
+  const sigs = new Set<string>();
+  const codes = new Set<string>();
+
+  for (const card of recipeCore.recipeCards) {
+    const clamped = recipeCore.clampConfig(card.config);
+    if (JSON.stringify(clamped) !== JSON.stringify(card.config)) {
+      allClamped = false;
+    }
+    const lm = card.config.labMode ?? -1;
+    if (lm < 0 || lm > 3) {
+      allModesValid = false;
+    }
+    sigs.add(JSON.stringify(clamped));
+    codes.add(recipeCore.encodeChallengeCode(card.config));
+
+    recipeCore.startRecipeCard(card);
+    if (
+      recipeCore.state !== 'PLAYING' ||
+      recipeCore.isLabDailyRun !== false ||
+      recipeCore.activeRecipeId !== card.id ||
+      recipeCore.activeModeName !== card.name
+    ) {
+      allStartable = false;
+    }
+  }
+
+  check(allClamped, '8 张配方卡 config 均通过 clampConfig 规范');
+  check(allModesValid, '8 张配方卡 labMode 均保持在 0..3 范围内');
+  check(sigs.size === 8 && codes.size === 8, '8 张配方卡参数与挑战码均各不相同', `sigs=${sigs.size}`);
+  check(allStartable, '8 张配方卡均可一键开局且独立记录 activeRecipeId');
+
+  // 旧版 6 位挑战码兼容
+  const legacy6 = recipeCore.encodeChallengeCode({
+    gravity: 1.5,
+    wobbleSpeed: 2.5,
+    wobbleRange: 100,
+    friction: 1.0,
+    bounciness: 0.2,
+    windMax: 0,
+    platterMoveAmp: 0,
+    labMode: 0,
+  });
+  check(
+    legacy6.length === 9 && recipeCore.decodeChallengeCode(legacy6) !== null,
+    '6位基础挑战码编解码保持向后兼容',
+    legacy6,
+  );
+
+  recipeCore.openLab();
+  check(recipeCore.state === 'LAB' && recipeCore.labViewMode === 'CASUAL', 'openLab 默认进入配方休闲视图');
+  recipeCore.setLabViewMode('ADVANCED');
+  check(recipeCore.labViewMode === 'ADVANCED', '可切换进入高级调参视图');
+
+  adapter.destroy();
+}
+
+// ---------------------------------------------------------------------------
+// 6) 趣味工坊：热门挑战码榜单
+// ---------------------------------------------------------------------------
+
+console.log('\n[6] 趣味工坊：热门挑战码榜单');
+{
+  const harness = createWxHarness(profiles[0]);
+  installWx(harness.api);
+  const adapter = new PlatformAdapter();
+  const hotCore = new GameCore(adapter);
+
+  const disabledRes = await adapter.cloudLabTop(20);
+  check(
+    disabledRes.status === 'disabled' &&
+      disabledRes.entries.length === 0 &&
+      (disabledRes.message ?? '').includes('云端未开通'),
+    '未配置云环境时 labTop 返回 disabled 且 entries 为空',
+    `status=${disabledRes.status}, len=${disabledRes.entries.length}`,
+  );
+
+  // 本地发布与去重
+  const publishedOk = await hotCore.publishCurrentLabCode('本地测试配方');
+  const displayAfter1 = hotCore.getHotLabDisplayEntries();
+  const targetCode = hotCore.encodeChallengeCode(hotCore.customConfig);
+  check(
+    publishedOk &&
+      hotCore.hotLabResult?.status === 'disabled' &&
+      hotCore.hotLabResult?.entries.length === 0 &&
+      displayAfter1.length === 1 &&
+      displayAfter1[0].code === targetCode &&
+      displayAfter1[0].name === '本地测试配方',
+    '未开通云端时发布写入本地记录且不污染 cloud entries',
+    `len=${displayAfter1.length}`,
+  );
+
+  await hotCore.publishCurrentLabCode('重复同码配方');
+  const displayAfterDup = hotCore.getHotLabDisplayEntries();
+  check(
+    displayAfterDup.length === 1 && displayAfterDup[0].name === '本地测试配方',
+    '相同挑战码重复发布按 code 去重，仅保留一条',
+    `len=${displayAfterDup.length}`,
+  );
+
+  // 本地点赞防重复
+  const firstEntry = displayAfterDup[0];
+  await hotCore.likeHotLabCode(firstEntry);
+  check(
+    firstEntry.likes === 1 &&
+      firstEntry.likedByMe === true &&
+      hotCore.isLabCodeLiked(firstEntry.code),
+    '热门挑战码点赞成功并记录本地已赞标记',
+    `likes=${firstEntry.likes}`,
+  );
+  await hotCore.likeHotLabCode(firstEntry);
+  check(firstEntry.likes === 1, '同一挑战码重复点赞不会重复计数', `likes=${firstEntry.likes}`);
+
+  // 点击热门挑战码直接开玩
+  const started = hotCore.playHotLabEntry(firstEntry);
+  check(
+    started &&
+      hotCore.state === 'PLAYING' &&
+      hotCore.activeChallengeCode === firstEntry.code &&
+      hotCore.activeModeName === firstEntry.name &&
+      firstEntry.plays === 1,
+    '点击热门挑战码可直接 applyChallengeCode 开玩并累计游玩次数',
+    `${hotCore.state}/${hotCore.activeModeName}/plays=${firstEntry.plays}`,
+  );
+
+  adapter.destroy();
+}
+
+// ---------------------------------------------------------------------------
+// 7) 每周主题挑战 + 周榜
+// ---------------------------------------------------------------------------
+
+console.log('\n[7] 每周主题挑战 + 周榜');
+{
+  // 7.1 ISO 8601 周标识跨年计算与稳定性
+  const d2025End = getIsoWeekKey(new Date(2025, 11, 31, 12, 0, 0));
+  const d2026End1 = getIsoWeekKey(new Date(2026, 11, 31, 12, 0, 0));
+  const d2026End2 = getIsoWeekKey(new Date(2026, 11, 31, 23, 30, 0));
+  const d2027Jan3 = getIsoWeekKey(new Date(2027, 0, 3, 12, 0, 0));
+  const d2027Jan4 = getIsoWeekKey(new Date(2027, 0, 4, 12, 0, 0));
+  check(
+    d2025End === '2026-W01' &&
+      d2026End1 === '2026-W53' &&
+      d2026End1 === d2026End2 &&
+      d2027Jan3 === '2026-W53' &&
+      d2027Jan4 === '2027-W01',
+    'ISO 8601 周标识跨年边界与同日多次计算均准确稳定',
+    `${d2025End}/${d2026End1}/${d2027Jan3}/${d2027Jan4}`,
+  );
+
+  const harness = createWxHarness(profiles[0]);
+  installWx(harness.api);
+  const adapter = new PlatformAdapter();
+  const weeklyCore = new GameCore(adapter);
+
+  // 7.2 同周主题一致、挑战码可解、跨周切换
+  const w49a = weeklyCore.getWeeklyChallengeInfo('2026-W49');
+  const w49b = weeklyCore.getWeeklyChallengeInfo('2026-W49');
+  check(
+    w49a.themeName === w49b.themeName &&
+      w49a.code === w49b.code &&
+      weeklyCore.decodeChallengeCode(w49a.code) !== null,
+    '同一周主题与挑战码完全一致且挑战码可正常解析',
+    `${w49a.weekKey}:${w49a.themeName}/${w49a.code}`,
+  );
+
+  const w50 = weeklyCore.getWeeklyChallengeInfo('2026-W50');
+  const w53 = weeklyCore.getWeeklyChallengeInfo('2026-W53');
+  const w2701 = weeklyCore.getWeeklyChallengeInfo('2027-W01');
+  const weekThemes = new Set<string>();
+  for (let w = 40; w <= 52; w++) {
+    weekThemes.add(weeklyCore.getWeeklyChallengeInfo(`2026-W${w}`).themeName);
+  }
+  check(
+    weekThemes.size >= 4 &&
+      w49a.themeName !== w50.themeName &&
+      w53.themeName !== w2701.themeName,
+    '跨周及跨年可自动切换不同主题内容',
+    `unique=${weekThemes.size}, ${w49a.themeName}->${w50.themeName}, ${w53.themeName}->${w2701.themeName}`,
+  );
+
+  // 7.3 周榜不写入主榜（不污染三榜 / bestScore / dailyState）
+  const beforeMainLen = weeklyCore.leaderboard.length;
+  const beforeBest = weeklyCore.bestScore;
+  const beforeDailyClaimed = weeklyCore.dailyState.claimed;
+
+  weeklyCore.startWeeklyChallenge();
+  check(
+    weeklyCore.state === 'PLAYING' &&
+      weeklyCore.isWeeklyRun === true &&
+      weeklyCore.activeModeName.startsWith('本周主题 · ') &&
+      weeklyCore.getCurrentCloudCategory() === 'WEEKLY' &&
+      weeklyCore.getDefaultLeaderboardTab() === 'WEEKLY',
+    'startWeeklyChallenge 正确开局并归属 WEEKLY 独立分类',
+    weeklyCore.activeModeName,
+  );
+
+  for (let i = 0; i < 4; i++) {
+    (weeklyCore as unknown as { handlePizzaLanding(dx: number, off: number, ty: number): void }).handlePizzaLanding(
+      0,
+      0,
+      500 - i * 18,
+    );
+  }
+  (weeklyCore as unknown as { finishGameOver(): void }).finishGameOver();
+
+  check(
+    weeklyCore.leaderboard.length === beforeMainLen &&
+      weeklyCore.bestScore === beforeBest &&
+      weeklyCore.dailyState.claimed === beforeDailyClaimed &&
+      weeklyCore.getWeeklyLocalRecords().length === 1,
+    '周榜成绩写入 STORAGE_WEEKLY_KEY，绝不写入主 leaderboard 或三榜',
+    `main=${weeklyCore.leaderboard.length}, weekly=${weeklyCore.getWeeklyLocalRecords().length}`,
+  );
+
+  for (const tab of ['STAGE', 'CLASSIC', 'CHALLENGE', 'WEEKLY'] as const) {
+    weeklyCore.leaderboardTab = tab;
+    const rows = weeklyCore.getFilteredLeaderboard();
+    if (rows.some((r) => r.modeName.startsWith('本周主题'))) {
+      check(false, `Tab ${tab} 混入了周榜记录`);
+    }
+  }
+  check(true, '闯关/经典/趣味任一 Tab 均不包含周榜记录');
+
+  // 跨周重置 plays/best 并保留最近 4 周 records
+  const weeks = ['2026-W46', '2026-W47', '2026-W48', '2026-W49', '2026-W50'];
+  weeklyCore.weeklyState.records = weeks.map((wk, idx) => ({
+    weekKey: wk,
+    score: 100 + idx * 50,
+    height: 3 + idx,
+    modeName: '本周主题 · 测试',
+    timestamp: Date.now(),
+  }));
+  weeklyCore.ensureWeeklyStateWeek('2026-W51');
+  const keptWeeks = new Set(weeklyCore.weeklyState.records.map((r) => r.weekKey));
+  check(
+    weeklyCore.weeklyState.plays === 0 &&
+      weeklyCore.weeklyState.bestScore === 0 &&
+      !keptWeeks.has('2026-W46') &&
+      !keptWeeks.has('2026-W47') &&
+      keptWeeks.size <= 4,
+    '跨周重置本周 plays/best 并最多保留最近 4 周记录',
+    `kept=${Array.from(keptWeeks).join(',')}`,
+  );
+
+  // 未配置云端时周榜返回 disabled，渲染不崩溃
+  const disabledWeekly = await adapter.cloudGetTop('WEEKLY', 20, weeklyCore.getWeekKey());
+  const unconfiguredCloud = new CloudLeaderboard(false, {
+    get: () => null,
+    set: () => {},
+  });
+  const unconfiguredWeekly = await unconfiguredCloud.fetchTop('WEEKLY', 20, weeklyCore.getWeekKey());
+  check(
+    disabledWeekly.status === 'disabled' &&
+      disabledWeekly.entries.length === 0 &&
+      unconfiguredWeekly.status === 'disabled' &&
+      unconfiguredWeekly.entries.length === 0 &&
+      (unconfiguredWeekly.message ?? '').includes('云端未开通'),
+    '未配置/不可用云环境时周榜 fetchTop 返回 disabled 且不造假数据',
+    unconfiguredWeekly.message ?? '',
+  );
+
+  weeklyCore.openLeaderboard('WEEKLY');
+  const renderer = new GameRenderer(adapter, weeklyCore, new ResourceManager(adapter));
+  renderer.render();
+  check(weeklyCore.leaderboardTab === 'WEEKLY', '榜单第 4 Tab「本周」渲染正常无异常');
+
+  // 7.4 云函数 pizzaRank WEEKLY 逻辑验证：weekKey 校验、跨周隔离、不混入三榜
+  const req = createRequire(import.meta.url);
+  const ModuleCtor = req('node:module') as {
+    _load: (request: string, parent: unknown, isMain: boolean) => unknown;
+  };
+  const origLoad = ModuleCtor._load;
+  const mockDocs = new Map<string, Record<string, unknown>>();
+  let autoId = 1;
+  const matchesFilter = (doc: Record<string, unknown>, filter: Record<string, unknown>): boolean => {
+    for (const [k, v] of Object.entries(filter)) {
+      if (v && typeof v === 'object' && '$gt' in v) {
+        if (!(Number(doc[k] ?? 0) > Number((v as { $gt: number }).$gt))) return false;
+      } else if (doc[k] !== v) {
+        return false;
+      }
+    }
+    return true;
+  };
+  const makeQuery = (filter: Record<string, unknown>, orders: Array<[string, string]> = [], lim = 100) => ({
+    where: (next: Record<string, unknown>) => makeQuery({ ...filter, ...next }, orders, lim),
+    orderBy: (field: string, dir: string) => makeQuery(filter, [...orders, [field, dir]], lim),
+    limit: (n: number) => makeQuery(filter, orders, n),
+    get: async () => {
+      const list = Array.from(mockDocs.values()).filter((d) => matchesFilter(d, filter));
+      if (orders.length > 0) {
+        list.sort((a, b) => {
+          for (const [field, dir] of orders) {
+            const diff = Number(a[field] ?? 0) - Number(b[field] ?? 0);
+            if (diff !== 0) return dir === 'desc' ? -diff : diff;
+          }
+          return 0;
+        });
+      }
+      return { data: list.slice(0, lim) };
+    },
+    count: async () => ({
+      total: Array.from(mockDocs.values()).filter((d) => matchesFilter(d, filter)).length,
+    }),
+  });
+  let currentOpenId = 'openid_player_1';
+  ModuleCtor._load = (request: string, parent: unknown, isMain: boolean) => {
+    if (request === 'wx-server-sdk') {
+      return {
+        DYNAMIC_CURRENT_ENV: 'test-env',
+        init: () => {},
+        getWXContext: () => ({ OPENID: currentOpenId }),
+        database: () => ({
+          command: { gt: (val: number) => ({ $gt: val }) },
+          createCollection: async () => {},
+          collection: () => ({
+            ...makeQuery({}),
+            doc: (id: string) => ({
+              set: async ({ data }: { data: Record<string, unknown> }) => {
+                mockDocs.set(id, { ...data, _id: id });
+              },
+              update: async ({ data }: { data: Record<string, unknown> }) => {
+                const old = mockDocs.get(id) ?? { _id: id };
+                mockDocs.set(id, { ...old, ...data });
+              },
+            }),
+            add: async ({ data }: { data: Record<string, unknown> }) => {
+              const id = `auto_${autoId++}`;
+              mockDocs.set(id, { ...data, _id: id });
+            },
+          }),
+        }),
+      };
+    }
+    return origLoad(request, parent, isMain);
+  };
+  let pizzaRank: { main: (ev: Record<string, unknown>) => Promise<Record<string, unknown>> };
+  try {
+    pizzaRank = req('../wx/cloudfunctions/pizzaRank/index.js') as typeof pizzaRank;
+  } finally {
+    ModuleCtor._load = origLoad;
+  }
+
+  const badWeekRes = await pizzaRank.main({
+    action: 'submit',
+    category: 'WEEKLY',
+    score: 300,
+    height: 5,
+  });
+  check(
+    badWeekRes.error === '周期无效',
+    '云函数 WEEKLY submit 缺少 weekKey 时返回周期无效错误',
+    String(badWeekRes.error),
+  );
+
+  await pizzaRank.main({
+    action: 'submit',
+    category: 'WEEKLY',
+    weekKey: '2026-W48',
+    modeName: '本周主题 · 上周',
+    alias: 'TEST',
+    score: 900,
+    height: 12,
+  });
+  await pizzaRank.main({
+    action: 'submit',
+    category: 'WEEKLY',
+    weekKey: '2026-W49',
+    modeName: '本周主题 · 本周',
+    alias: 'TEST',
+    score: 450,
+    height: 6,
+  });
+
+  const w48Top = await pizzaRank.main({ action: 'top', category: 'WEEKLY', weekKey: '2026-W48' });
+  const w49Top = await pizzaRank.main({ action: 'top', category: 'WEEKLY', weekKey: '2026-W49' });
+  const classicTop = await pizzaRank.main({ action: 'top', category: 'CLASSIC' });
+  const w48Entries = (w48Top.entries as Array<{ score: number }>) ?? [];
+  const w49Entries = (w49Top.entries as Array<{ score: number }>) ?? [];
+  const classicEntries = (classicTop.entries as Array<{ score: number }>) ?? [];
+
+  check(
+    w48Entries.length === 1 &&
+      w48Entries[0].score === 900 &&
+      w49Entries.length === 1 &&
+      w49Entries[0].score === 450 &&
+      classicEntries.length === 0,
+    '云函数周榜按 (openid, WEEKLY, weekKey) 唯一：上周成绩不覆盖且不混入本周或三榜',
+    `w48=${w48Entries[0]?.score}, w49=${w49Entries[0]?.score}, classic=${classicEntries.length}`,
+  );
+
+  // [8] 成长手记与章节纪念卡
+  console.log('\n[8] 成长手记与章节纪念卡');
+  const clearStageViaLanding = (targetCore: GameCore, stageIdx: number) => {
+    const stage = CAMPAIGN_STAGES[stageIdx];
+    const prev = targetCore.stageProgress[stage.id] ?? { unlocked: true, stars: 0, bestScore: 0, bestHeight: 0 };
+    targetCore.stageProgress[stage.id] = { ...prev, unlocked: true };
+    targetCore.startStage(stage);
+    targetCore.stack = [];
+    for (let i = 0; i < stage.targetHeight - 1; i++) {
+      targetCore.stack.push({
+        id: i + 1,
+        flavorIndex: i % 5,
+        localOffset: 0,
+        localY: PLATTER_WORLD_Y - i * STACK_STEP_Y,
+        width: 112,
+        mass: 1,
+        isPerfect: true,
+        squash: 0,
+        squashVel: 0,
+        bounceY: 0,
+        bounceVel: 0,
+        localTilt: 0,
+        localTiltVel: 0,
+        targetTilt: 0,
+        fallX: 0,
+        fallY: 0,
+        fallVx: 0,
+        fallVy: 0,
+        fallRot: 0,
+        fallVRot: 0,
+      });
+    }
+    targetCore.towerAngle = 0;
+    targetCore.towerAngularVel = 0;
+    targetCore.platterOffsetX = 0;
+    targetCore.currentWind = 0;
+    const topIndex = targetCore.stack.length;
+    const targetScreenY = PLATTER_WORLD_Y - topIndex * STACK_STEP_Y + targetCore.cameraY;
+    targetCore.fallingPizza = {
+      active: true,
+      flavorIndex: 0,
+      x: WORLD_CENTER_X,
+      y: targetScreenY + 2,
+      vy: 120,
+      vx: 0,
+      rotation: 0,
+      vRot: 0,
+      missed: false,
+      doomed: false,
+    };
+    targetCore.update(0.02);
+  };
+
+  const storyCore = new GameCore(adapter);
+  const storyRenderer = new GameRenderer(adapter, storyCore, new ResourceManager(adapter));
+  check(
+    storyCore.seenChapterStories.length === 0 && storyCore.pendingChapterStory === null,
+    '无存档时 seenChapterStories 默认为空数组',
+  );
+
+  clearStageViaLanding(storyCore, 8); // 第 9 关（非章节末关）
+  check(
+    storyCore.state === 'ROUND_SUMMARY' &&
+      storyCore.pendingChapterStory === null &&
+      storyCore.seenChapterStories.length === 0,
+    '非每章第 10 关通关直接进入 ROUND_SUMMARY，不触发纪念卡',
+    `state=${storyCore.state}`,
+  );
+
+  clearStageViaLanding(storyCore, 9); // 第 10 关（第 1 章末关）
+  check(
+    storyCore.state === 'CHAPTER_STORY' &&
+      storyCore.pendingChapterStory === 0 &&
+      storyCore.chapterStoryView.mode === 'detail' &&
+      storyCore.chapterStoryView.index === 0 &&
+      (storyCore.stageProgress[11]?.unlocked ?? false) &&
+      (storyCore.stageProgress[10]?.stars ?? 0) >= 1,
+    '首次通关第 10 关触发第 1 章纪念卡，且正常写星与解锁第 11 关',
+    `state=${storyCore.state}, pending=${storyCore.pendingChapterStory}`,
+  );
+
+  const animStart = storyCore.getChapterStoryEntrance();
+  storyRenderer.render();
+  for (let k = 0; k < 6; k++) storyCore.update(0.05); // ~0.30s -> 接近峰值放大焦点
+  const animPeak = storyCore.getChapterStoryEntrance();
+  storyRenderer.render();
+  for (let k = 0; k < 5; k++) storyCore.update(0.05); // 累计 > 0.48s -> 落定归位
+  const animDone = storyCore.getChapterStoryEntrance();
+  storyRenderer.render();
+  check(
+    animStart.progress === 0 &&
+      animStart.offsetY > 0 &&
+      animStart.scale < 1 &&
+      animPeak.scale > 1 &&
+      animDone.progress === 1 &&
+      animDone.offsetY === 0 &&
+      animDone.scale === 1 &&
+      animDone.alpha === 1,
+    '章节纪念卡入场动画：平滑上浮 + 轻微放大回弹焦点 + 正常落定',
+    `start=${animStart.scale.toFixed(2)}@${animStart.offsetY.toFixed(0)} peak=${animPeak.scale.toFixed(3)} done=${animDone.scale}@${animDone.offsetY}`,
+  );
+
+  storyCore.reducedMotion = true;
+  storyCore.storyCardAnimTimer = 0;
+  const animReduced = storyCore.getChapterStoryEntrance();
+  check(
+    animReduced.progress === 1 && animReduced.scale === 1 && animReduced.offsetY === 0,
+    '开启减弱动态效果时章节纪念卡直接静态呈现',
+  );
+  storyCore.reducedMotion = false;
+
+  storyCore.closeChapterStory();
+  check(
+    storyCore.state === 'ROUND_SUMMARY' &&
+      storyCore.pendingChapterStory === null &&
+      storyCore.seenChapterStories.includes(0),
+    '关闭纪念卡后记录 seenChapterStories 并返回 ROUND_SUMMARY',
+    `state=${storyCore.state}, seen=${JSON.stringify(storyCore.seenChapterStories)}`,
+  );
+
+  const reloadedStoryCore = new GameCore(adapter);
+  check(
+    reloadedStoryCore.seenChapterStories.length === 1 && reloadedStoryCore.seenChapterStories[0] === 0,
+    '新实例化 GameCore 后已读章节状态持久化恢复',
+    JSON.stringify(reloadedStoryCore.seenChapterStories),
+  );
+
+  clearStageViaLanding(reloadedStoryCore, 9); // 重复通关第 10 关
+  check(
+    reloadedStoryCore.state === 'ROUND_SUMMARY' && reloadedStoryCore.pendingChapterStory === null,
+    '同章第 10 关重复通关不再弹出纪念卡',
+    `state=${reloadedStoryCore.state}`,
+  );
+
+  const allStoriesValid = [0, 1, 2, 3, 4, 5].every((idx) => {
+    const s = reloadedStoryCore.getChapterStory(idx);
+    return s.index === idx && Boolean(s.title) && Boolean(s.stageTitle) && s.body.length > 0;
+  });
+  check(allStoriesValid, '6 章成长故事数据完整且索引 0..5 匹配');
+
+  reloadedStoryCore.openStageSelect();
+  storyRenderer.render();
+  reloadedStoryCore.openStoryList();
+  const listRenderer = new GameRenderer(adapter, reloadedStoryCore, new ResourceManager(adapter));
+  listRenderer.render();
+  const listButtons = (listRenderer.ui as unknown as {
+    buttons: Array<{ id: string; disabled?: boolean; onClick: () => void }>;
+  }).buttons;
+  const row0 = listButtons.find((b) => b.id === 'story_list_row_0');
+  const row1 = listButtons.find((b) => b.id === 'story_list_row_1');
+  check(
+    reloadedStoryCore.state === 'CHAPTER_STORY' &&
+      reloadedStoryCore.chapterStoryView.mode === 'list' &&
+      listButtons.filter((b) => b.id.startsWith('story_list_row_')).length === 6 &&
+      Boolean(row0 && !row0.disabled) &&
+      Boolean(row1 && row1.disabled),
+    '成长手记列表共 6 章：已解锁章节可点，未解锁章节置灰禁用',
+  );
+
+  row0?.onClick();
+  const listOpenStart = reloadedStoryCore.getChapterStoryEntrance();
+  listRenderer.render();
+  for (let k = 0; k < 4; k++) reloadedStoryCore.update(0.05); // 0.20s -> 全屏章节序幕阶段
+  const listOpenPrelude = reloadedStoryCore.getChapterStoryEntrance();
+  listRenderer.render();
+  for (let k = 0; k < 7; k++) reloadedStoryCore.update(0.05); // 0.55s -> 纪念卡淡入并轻微缩放
+  const listOpenCardFade = reloadedStoryCore.getChapterStoryEntrance();
+  listRenderer.render();
+  for (let k = 0; k < 7; k++) reloadedStoryCore.update(0.05); // 0.90s > 0.85s -> 完整落定
+  const listOpenDone = reloadedStoryCore.getChapterStoryEntrance();
+  listRenderer.render();
+  check(
+    reloadedStoryCore.chapterStoryView.mode === 'detail' &&
+      reloadedStoryCore.chapterStoryView.index === 0 &&
+      listOpenStart.source === 'list' &&
+      listOpenStart.progress === 0 &&
+      listOpenPrelude.preludeAlpha > 0.8 &&
+      listOpenCardFade.alpha > 0 &&
+      listOpenCardFade.scale > 0.92 &&
+      listOpenCardFade.offsetY === 0 &&
+      listOpenDone.progress === 1 &&
+      listOpenDone.alpha === 1 &&
+      listOpenDone.scale === 1 &&
+      listOpenDone.preludeAlpha === 0,
+    '从手记列表点击章节触发全屏开场序幕 + 纪念卡淡入微缩放呈现',
+    `prelude=${listOpenPrelude.preludeAlpha.toFixed(2)} fadeAlpha=${listOpenCardFade.alpha.toFixed(2)} scale=${listOpenCardFade.scale.toFixed(3)} done=${listOpenDone.scale}`,
+  );
+  reloadedStoryCore.closeChapterStory();
+  check(
+    reloadedStoryCore.state === 'CHAPTER_STORY' && reloadedStoryCore.chapterStoryView.mode === 'list',
+    '从列表打开的详情关闭后返回手记列表',
+  );
+  reloadedStoryCore.closeStoryList();
+  check(reloadedStoryCore.state === 'STAGE_SELECT', '关闭手记列表返回 STAGE_SELECT');
+
+  // [9] 每日披萨签到系统
+  console.log('\n[9] 每日披萨签到系统');
+  const signinCore = new GameCore(adapter);
+  const signinRenderer = new GameRenderer(adapter, signinCore, new ResourceManager(adapter));
+  check(
+    signinCore.signinState.streakDays === 0 && !signinCore.signinState.claimedToday,
+    '初始签到状态：连续天数 0，今日未签到',
+  );
+  const claimedOk = signinCore.claimSigninReward();
+  check(
+    claimedOk &&
+      signinCore.signinState.claimedToday &&
+      signinCore.signinState.streakDays === 1 &&
+      signinCore.signinState.totalSignins === 1,
+    '首次调用 claimSigninReward() 签到成功：标记今日已签、连续天数变为 1、总签到数 1',
+  );
+  const claimedAgain = signinCore.claimSigninReward();
+  check(
+    !claimedAgain && signinCore.signinState.streakDays === 1,
+    '同一天重复调用 claimSigninReward() 返回 false 且不重复增加天数',
+  );
+  signinCore.openSigninModal();
+  check(signinCore.state === 'DAILY_SIGNIN', '打开签到弹窗状态切换为 DAILY_SIGNIN');
+  signinRenderer.render();
+  signinCore.closeSigninModal();
+  check(signinCore.state === 'TITLE', '关闭签到弹窗返回 TITLE');
+
+  adapter.destroy();
 }
 
 // ---------------------------------------------------------------------------
