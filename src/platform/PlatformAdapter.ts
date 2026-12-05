@@ -800,7 +800,14 @@ export class PlatformAdapter implements IPlatformAdapter {
       await manager.show();
       return true;
     } catch (err) {
-      console.warn('[pizza] open game club failed', err);
+      // -5 等错误的具体原因在 errInfo 里，完整打印便于真机排查
+      const info = err as { errCode?: number; errMsg?: string; errInfo?: unknown };
+      console.warn('[pizza] open game club failed', {
+        errCode: info?.errCode,
+        errMsg: info?.errMsg,
+        errInfo: info?.errInfo,
+        raw: err,
+      });
       return false;
     }
   }
