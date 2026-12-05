@@ -544,7 +544,7 @@ export class GameCore {
   /** 云端全服三榜缓存（闯关 / 经典 / 趣味；未配置时 status=disabled）。 */
   public cloudRanks: Partial<Record<LeaderboardTab, CloudRankResult>> = {};
   public cloudRankLoading: Partial<Record<LeaderboardTab, boolean>> = {};
-  /** 好友挑战目标（来自分享卡片的 h / s）；只在挑战局显示。 */
+  /** 好友目标（来自分享卡片的 h / s）；无尽/趣味好友局都会在结算页显示。 */
   public challengeTarget: { height: number; score: number } | null = null;
   /** 匿名代号（不取微信头像昵称）。 */
   public playerAlias = 'CHEF';
@@ -1373,29 +1373,70 @@ export class GameCore {
   }
 
   /**
-   * 好友分享卡片进入：解析启动参数里的挑战码并直接开局。
+   * 晒成绩卡时携带的模式码：
+   * - 主厨闯关 → STAGE-<id>：好友打开后进入无尽关卡，成绩计入经典榜；
+   * - 经典无尽 → CLASSIC：好友打开后同样进入无尽关卡，成绩计入经典榜；
+   * - 趣味工坊 → 当前 PZ- 挑战码：好友打开后进入同参数趣味挑战，成绩计入趣味榜。
+   */
+  public getShareCardCode(): string {
+    if (this.activeStage) return `STAGE-${this.activeStage.id}`;
+    if (this.activeChallengeCode === 'CLASSIC') return 'CLASSIC';
+    return this.encodeChallengeCode(this.activeConfig);
+  }
+
+  /**
+   * 好友分享卡片进入：
+   * - CLASSIC / STAGE-<id>：统一从无尽关卡开局，结算后按经典榜统计；
+   * - PZ- 挑战码：同参数趣味挑战，结算后按趣味榜统计。
    * 无效码只提示、不打断标题页。
    */
   public applyChallengeCode(
     raw: string,
     target?: { height: number; score: number },
   ): boolean {
+    const upper = raw.trim().toUpperCase();
+    const targetHeight = target && target.height > 0 ? Math.floor(target.height) : 0;
+    const targetScore = target && target.score > 0 ? Math.floor(target.score) : 0;
+    const hasTarget = targetHeight > 0 || targetScore > 0;
+
+    // 无尽 / 闯关结算分享：好友不再被带进“好友挑战”，直接开一局无尽，
+    // 结算后按 CLASSIC 分类进入经典榜，和分享者在无尽榜的名次对比。
+    if (upper === 'CLASSIC' || upper.startsWith('STAGE-')) {
+      this.startClassicGame();
+      if (upper === 'CLASSIC' && hasTarget) {
+        this.challengeTarget = { height: targetHeight, score: targetScore };
+        this.showToast(
+          `好友无尽成绩 ${targetHeight} 层 / ${targetScore} 分，来挑战！`,
+          3.2,
+        );
+      } else if (upper.startsWith('STAGE-') && hasTarget) {
+        const stageId = Number(upper.slice(6));
+        const stageLabel = Number.isFinite(stageId) && stageId > 0 ? `第${stageId}关` : '闯关';
+        this.showToast(
+          `好友${stageLabel} ${targetHeight} 层 / ${targetScore} 分，去无尽榜比名次！`,
+          3.6,
+        );
+      } else {
+        this.showToast('好友邀你来无尽关卡挑战！', 2.6);
+      }
+      return true;
+    }
+
     const decoded = this.decodeChallengeCode(raw);
     if (!decoded) {
       this.showToast('好友挑战码无效或已损坏');
       return false;
     }
-    const upper = raw.trim().toUpperCase();
+    const modeName = this.normalizeModeName('工坊自定义', upper);
     this.customConfig = { ...decoded };
-    this.startChallengeGame(decoded, '好友挑战', upper, false);
-    this.challengeTarget =
-      target && (target.height > 0 || target.score > 0)
-        ? { height: Math.max(0, Math.floor(target.height)), score: Math.max(0, Math.floor(target.score)) }
-        : null;
+    this.startChallengeGame(decoded, modeName, upper, false);
+    this.challengeTarget = hasTarget
+      ? { height: targetHeight, score: targetScore }
+      : null;
     this.showToast(
       this.challengeTarget
-        ? `好友挑战 ${upper}：目标 ${this.challengeTarget.height} 层 / ${this.challengeTarget.score} 分`
-        : `好友挑战：${upper}`,
+        ? `好友挑战「${modeName}」：目标 ${this.challengeTarget.height} 层 / ${this.challengeTarget.score} 分`
+        : `好友挑战「${modeName}」`,
       3.2,
     );
     return true;

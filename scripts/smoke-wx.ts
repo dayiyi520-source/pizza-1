@@ -15,7 +15,7 @@ import { BOOSTER_AD_DAILY_CAP, CAMPAIGN_STAGES, FREE_DAILY_BOOSTERS, GameCore } 
 import { GameRenderer } from '../src/engine/GameRenderer';
 import { ResourceManager } from '../src/engine/ResourceManager';
 import { AdService } from '../src/platform/AdService';
-import { AD_RULES, WX_AD_UNITS } from '../src/platform/wxConfig';
+import { AD_RULES, WX_AD_UNITS, WX_CLOUD_ENV } from '../src/platform/wxConfig';
 
 let failures = 0;
 function check(cond: boolean, label: string, detail = ''): void {
@@ -493,9 +493,23 @@ console.log('\n[2] 挑战码分享 / 成绩卡 / 深链启动');
   });
   installWx(harness.api);
 
+  let clubOpened: string | undefined;
+  (harness.api as Record<string, unknown>).createPageManager = () => ({
+    load: (opts: { openlink: string }) => {
+      clubOpened = opts.openlink;
+      return Promise.resolve({});
+    },
+    show: () => Promise.resolve({}),
+  });
+
   const adapter = new PlatformAdapter();
   check(menuShown, '启动时开启右上角转发菜单');
   check(shareTicket === false, '关闭 withShareTicket（允许好友/群多选与二次转发）');
+  check(adapter.isGameClubEnabled() === true, '游戏圈 openlink 已配置时入口开启');
+  check(
+    (await adapter.openGameClub()) === true && typeof clubOpened === 'string' && clubOpened.length > 50,
+    '打开游戏圈调用 createPageManager.load + show 并传入 openlink',
+  );
   const launch = adapter.getLaunchChallenge();
   check(
     launch?.code === 'PZ-ABCDEF' && launch.height === 12 && launch.score === 900,
@@ -505,13 +519,18 @@ console.log('\n[2] 挑战码分享 / 成绩卡 / 深链启动');
   const core = new GameCore(adapter);
   const code = core.encodeChallengeCode({ gravity: 1.2, wobbleSpeed: 2, wobbleRange: 100, friction: 1, bounciness: 0.2 });
   const ok = core.applyChallengeCode(code, { height: 12, score: 900 });
-  check(ok && core.state === 'PLAYING', '合法挑战码直接进入好友挑战局', `state=${core.state}`);
+  check(ok && core.state === 'PLAYING', '合法 PZ 挑战码直接进入趣味挑战局', `state=${core.state}`);
   check(core.activeChallengeCode === code.toUpperCase(), '挑战码被正确记录');
   check(
     core.challengeTarget?.height === 12 && core.challengeTarget?.score === 900,
     '好友挑战目标被记录，可用于结算对比',
   );
-  check(adapter.cloudLeaderboardEnabled() === false, '未配置云环境时云端榜判定为未开通');
+  check(
+    adapter.cloudLeaderboardEnabled() ===
+      (WX_CLOUD_ENV.length > 0 && !WX_CLOUD_ENV.includes('REPLACE')),
+    '云端榜开关与云环境 ID 配置一致',
+    String(adapter.cloudLeaderboardEnabled()),
+  );
 
   const sharedOk = await adapter.shareChallenge(code, 12, 900);
   check(sharedOk && shared !== null, '分享挑战码调用 shareAppMessage');
@@ -543,8 +562,94 @@ console.log('\n[2] 挑战码分享 / 成绩卡 / 深链启动');
   );
   check(
     Boolean(cardShared?.query?.includes('code=PZ-ABC123')),
-    '成绩卡深链携带 code（好友点开进入同参数挑战局）',
+    'PZ 成绩卡深链携带挑战码（好友进入同参数趣味挑战）',
   );
+
+  // 晒成绩卡的模式码：无尽/闯关统一让好友进入无尽，趣味保留同参数挑战
+  {
+    const modeCore = new GameCore(adapter);
+    modeCore.startClassicGame();
+    check(
+      modeCore.getShareCardCode() === 'CLASSIC',
+      '无尽成绩卡携带 CLASSIC（好友进入无尽 + 经典榜）',
+      modeCore.getShareCardCode(),
+    );
+
+    modeCore.startStage(CAMPAIGN_STAGES[0]);
+    check(
+      modeCore.getShareCardCode() === 'STAGE-1',
+      '闯关成绩卡携带 STAGE-<id>（好友进入无尽 + 经典榜）',
+      modeCore.getShareCardCode(),
+    );
+
+    const stormPreset = modeCore.presets[2];
+    const stormCode = modeCore.encodeChallengeCode(stormPreset.config);
+    modeCore.startChallengeGame(stormPreset.config, '暴风露台自定义', stormCode, true);
+    check(
+      modeCore.getShareCardCode() === stormCode,
+      '趣味成绩卡保留 PZ 挑战码（好友进入同参数趣味挑战）',
+      modeCore.getShareCardCode(),
+    );
+
+    const classicFollower = new GameCore(adapter);
+    const classicAccepted = classicFollower.applyChallengeCode('CLASSIC', {
+      height: 21,
+      score: 1234,
+    });
+    check(
+      classicAccepted &&
+        classicFollower.state === 'PLAYING' &&
+        classicFollower.activeStage === null &&
+        classicFollower.activeModeName === '经典无尽' &&
+        classicFollower.activeChallengeCode === 'CLASSIC' &&
+        classicFollower.getDefaultLeaderboardTab() === 'CLASSIC',
+      '好友打开无尽成绩卡 → 无尽关卡 + 经典榜',
+      `${classicFollower.activeModeName}/${classicFollower.activeChallengeCode}/${classicFollower.getDefaultLeaderboardTab()}`,
+    );
+    check(
+      classicFollower.challengeTarget?.height === 21 &&
+        classicFollower.challengeTarget?.score === 1234,
+      '无尽成绩卡保留好友目标，结算页可对比',
+    );
+
+    const stageFollower = new GameCore(adapter);
+    const stageAccepted = stageFollower.applyChallengeCode('STAGE-1', {
+      height: 6,
+      score: 800,
+    });
+    check(
+      stageAccepted &&
+        stageFollower.state === 'PLAYING' &&
+        stageFollower.activeStage === null &&
+        stageFollower.activeModeName === '经典无尽' &&
+        stageFollower.activeChallengeCode === 'CLASSIC' &&
+        stageFollower.getDefaultLeaderboardTab() === 'CLASSIC',
+      '好友打开闯关成绩卡 → 无尽关卡 + 经典榜',
+      `${stageFollower.activeModeName}/${stageFollower.activeChallengeCode}/${stageFollower.getDefaultLeaderboardTab()}`,
+    );
+    check(
+      stageFollower.challengeTarget === null,
+      '闯关成绩卡不设置跨模式目标（统一在无尽榜比名次）',
+    );
+
+    const labFollower = new GameCore(adapter);
+    const labAccepted = labFollower.applyChallengeCode(stormCode, {
+      height: 9,
+      score: 500,
+    });
+    check(
+      labAccepted &&
+        labFollower.activeModeName === '暴风露台自定义' &&
+        labFollower.activeChallengeCode === stormCode &&
+        labFollower.getDefaultLeaderboardTab() === 'CHALLENGE',
+      '好友打开趣味成绩卡 → 同参数趣味挑战 + 趣味榜，类型显示工坊分类',
+      `${labFollower.activeModeName}/${labFollower.activeChallengeCode}/${labFollower.getDefaultLeaderboardTab()}`,
+    );
+    check(
+      labFollower.challengeTarget?.height === 9 && labFollower.challengeTarget?.score === 500,
+      '趣味成绩卡保留好友目标对比',
+    );
+  }
 
   // 热启动：后台被分享卡片唤起
   let hotCount = 0;

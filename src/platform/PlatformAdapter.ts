@@ -21,6 +21,7 @@ import {
   SoundOptions,
 } from './AudioEngine';
 import { AdPlacement, AdResult, AdService, InterstitialScene, WebAdHandler } from './AdService';
+import { WX_GAME_CLUB_OPENLINK } from './wxConfig';
 import {
   CloudLeaderboard,
   CloudRankCategory,
@@ -33,7 +34,7 @@ export { SOUND_NAMES } from './AudioEngine';
 export type { SoundName, SoundOptions } from './AudioEngine';
 export type { AdPlacement, AdResult, InterstitialScene, WebAdHandler } from './AdService';
 export type { CloudRankResult, CloudScorePayload, CloudSubmitResult } from './CloudLeaderboard';
-export { WX_AD_UNITS } from './wxConfig';
+export { WX_AD_UNITS, WX_GAME_CLUB_OPENLINK } from './wxConfig';
 
 export const LOGICAL_WIDTH = 375;
 export const LOGICAL_HEIGHT = 667;
@@ -103,7 +104,11 @@ export interface ScoreCardData {
   totalStages?: number;
   unlockedFlavors?: number;
   totalFlavors?: number;
-  /** 成绩卡携带的可解码挑战码（由当前对局参数生成），好友点开可进入同参数挑战局。 */
+  /**
+   * 好友点开成绩卡后的去向：
+   * - CLASSIC / STAGE-<id>：进入无尽关卡，成绩计入经典榜；
+   * - PZ- 挑战码：进入同参数趣味挑战，成绩计入趣味榜。
+   */
   challengeCode?: string;
 }
 
@@ -139,6 +144,10 @@ export interface IPlatformAdapter {
   getLaunchChallenge(): ChallengeLaunch | null;
   /** 热启动（从后台被分享卡片唤起）时收到挑战信息。 */
   onLaunchChallenge(cb: (launch: ChallengeLaunch) => void): () => void;
+  /** 游戏圈：微信端且配置了 openlink 时才显示入口。 */
+  isGameClubEnabled(): boolean;
+  /** 打开游戏圈首页（openlink 在 MP 后台游戏圈基础设置获取）。 */
+  openGameClub(): Promise<boolean>;
   /** 云端排行榜：未配置云开发环境时返回 false，UI 会显示"未开通"。 */
   cloudLeaderboardEnabled(): boolean;
   cloudSubmitScore(payload: CloudScorePayload): Promise<CloudSubmitResult>;
@@ -770,6 +779,30 @@ export class PlatformAdapter implements IPlatformAdapter {
   public onLaunchChallenge(cb: (launch: ChallengeLaunch) => void): () => void {
     this.launchChallengeCbs.add(cb);
     return () => this.launchChallengeCbs.delete(cb);
+  }
+
+  public isGameClubEnabled(): boolean {
+    return (
+      this.isWeChat &&
+      WX_GAME_CLUB_OPENLINK.length > 0 &&
+      !WX_GAME_CLUB_OPENLINK.includes('REPLACE')
+    );
+  }
+
+  public async openGameClub(): Promise<boolean> {
+    if (!this.isGameClubEnabled() || typeof wx === 'undefined') return false;
+    const wxApi = wx as WxApi;
+    try {
+      if (typeof wxApi.createPageManager !== 'function') return false;
+      const manager = wxApi.createPageManager();
+      // 官方用法：先 load(openlink) 再 show()，基础库 3.6.7+ 支持
+      await manager.load({ openlink: WX_GAME_CLUB_OPENLINK });
+      await manager.show();
+      return true;
+    } catch (err) {
+      console.warn('[pizza] open game club failed', err);
+      return false;
+    }
   }
 
   public cloudLeaderboardEnabled(): boolean {

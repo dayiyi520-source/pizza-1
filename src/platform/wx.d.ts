@@ -119,6 +119,18 @@ interface WxCloudApi {
   }): Promise<WxCloudCallResult<T>>;
 }
 
+interface WxPageManager {
+  /** 加载 openlink 对应的开放页面（游戏圈等），基础库 3.6.7+。 */
+  load(opts: {
+    openlink: string;
+    query?: Record<string, unknown>;
+    extraData?: Record<string, unknown>;
+  }): Promise<unknown>;
+  /** 显示已加载的开放页面；未 load 时会自动 load 一次。 */
+  show(): Promise<unknown>;
+  destroy?(): void;
+}
+
 interface WxApi {
   getWindowInfo?(): WxWindowInfo;
   getSystemInfoSync(): WxWindowInfo & { statusBarHeight?: number };
@@ -165,6 +177,7 @@ interface WxApi {
 
   createRewardedVideoAd?(opts: { adUnitId: string }): WxRewardedVideoAd;
   createInterstitialAd?(opts: { adUnitId: string }): WxInterstitialAd;
+  createPageManager?(): WxPageManager;
 
   env?: { USER_DATA_PATH?: string };
 }

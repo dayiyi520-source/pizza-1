@@ -969,14 +969,14 @@ export class GameRenderer {
       }
     }
 
-    // 新手第一次投放引导：干净居中的中文提示
+    // 新手第一次投放引导：放在悬浮披萨下方、托盘上方，避开顶部得分板/阶段条/toast
     if (this.core.state === 'PLAYING' && this.core.stack.length === 0) {
       const bob = Math.sin(this.core.elapsedTime * 5) * 3.5;
       drawOutlinedText(
         ctx,
         '轻触屏幕投放',
         WORLD_CENTER_X,
-        sy - 46 + bob,
+        sy + 58 + bob,
         '900 16px system-ui, "PingFang SC", sans-serif',
         '#FFFFFF',
         '#3B1A08',
@@ -986,7 +986,7 @@ export class GameRenderer {
         ctx,
         '⌄',
         WORLD_CENTER_X,
-        sy - 28 + bob,
+        sy + 76 + bob,
         '900 16px system-ui, sans-serif',
         '#FDE047',
         '#3B1A08',
@@ -1240,6 +1240,27 @@ export class GameRenderer {
         this.core.openSupply('TITLE');
       },
     });
+
+    // 顶部左侧第三个位置：游戏圈入口（仅微信端且配置了 openlink 时显示）
+    if (this.platform.isGameClubEnabled()) {
+      this.ui.drawButton(ctx, {
+        id: 'title_game_club',
+        rect: { x: 122, y: 42, w: 44, h: 44 },
+        label: '圈子',
+        bgTop: '#38BDF8',
+        bgBottom: '#0284C7',
+        lipColor: '#075985',
+        outlineColor: '#E0F2FE',
+        fontSize: 12,
+        radius: 12,
+        onClick: () => {
+          this.platform.playSound('click');
+          void this.platform.openGameClub().then((ok) => {
+            if (!ok) this.core.showToast('游戏圈暂时打不开，请稍后重试');
+          });
+        },
+      });
+    }
 
     // 顶部右侧：玩法指南与音效控制（系统指引与设置，间距增加至 10px）
     this.ui.drawButton(ctx, {
@@ -3987,8 +4008,8 @@ export class GameRenderer {
       totalStages: CAMPAIGN_STAGES.length,
       unlockedFlavors: this.core.getUnlockedFlavorCount(),
       totalFlavors: PIZZA_FLAVORS.length,
-      // 用当前对局物理参数生成可解码挑战码，好友点开成绩卡进入同参数挑战局
-      challengeCode: this.core.encodeChallengeCode(this.core.activeConfig),
+      // 按对局来源携带模式码：无尽/闯关的好友进入无尽，趣味进入同参数挑战
+      challengeCode: this.core.getShareCardCode(),
     };
   }
 
@@ -4526,10 +4547,26 @@ export class GameRenderer {
     const alpha = Math.min(1, this.core.toastTimer * 2.5);
     const w = LOGICAL_WIDTH;
     const cx = w / 2;
+    const toastH = 38;
+
+    // 无尽局底部有道具栏（y=592..640）：优先把提示放在道具下方；
+    // 没有道具栏（菜单/闯关/结算）或底部空间不足时，回退到屏幕正中。
+    const hasBoosterDock =
+      this.core.state === 'PLAYING' && !this.core.activeStage && !this.core.isCollapsing;
+    let toastY = Math.round((LOGICAL_HEIGHT - toastH) / 2);
+    if (hasBoosterDock) {
+      const v = this.platform.getViewport();
+      const safeBottomLogical = v.scale > 0 ? v.safeBottom / v.scale : 0;
+      const visibleBottom = LOGICAL_HEIGHT + v.bleedBottom - safeBottomLogical;
+      const belowDockY = 646;
+      if (visibleBottom - belowDockY >= toastH + 4) {
+        toastY = belowDockY;
+      }
+    }
 
     ctx.save();
     ctx.globalAlpha = alpha;
-    roundRectPath(ctx, 32, 62, w - 64, 38, 19);
+    roundRectPath(ctx, 32, toastY, w - 64, toastH, 19);
     ctx.fillStyle = '#0F172A';
     ctx.fill();
     ctx.lineWidth = 2;
@@ -4540,7 +4577,7 @@ export class GameRenderer {
       ctx,
       this.core.toastMessage,
       cx,
-      81,
+      toastY + toastH / 2 + 1,
       w - 84,
       '800 12.5px system-ui, "PingFang SC", sans-serif',
       '#FEF08A',

@@ -41,6 +41,19 @@ export const CLOUD_RANK_TOP = 20;
 /** 云端集合名（云函数会自动创建）。 */
 export const CLOUD_RANK_COLLECTION = 'pizza_rank_v1';
 
+// ---------------------------------------------------------------------------
+// 游戏圈（微信官方玩家社区）
+// ---------------------------------------------------------------------------
+
+/**
+ * 游戏圈首页 openlink：MP 后台「游戏能力地图 → 游戏圈 → 基础设置」→
+ * 「游戏圈首页链接」中的【游戏内打开】那一个（游戏内调用 wx.createPageManager 必须用这个）。
+ * 另外三个：微信内打开/微信外打开用于聊天分享，游戏内推荐用于推荐位，均不能用于此处。
+ * 占位串会被视为"未配置"，标题页不显示游戏圈入口，不崩溃。
+ * 也可以填指定帖子 / 话题页的「游戏内打开」openlink。
+ */
+export const WX_GAME_CLUB_OPENLINK = '-SSEykJvFV3pORt5kTNpS2TlKj3avZs4JbgP5X6bGx_ckJgjSZkOZbU9TiyrnpgeptoXuAtl1V7yskIHUfsk8qwa_Jme2_zpCcGtBmm3-2xbeLLtCcHZvlJugVM8yXj_W3exB9wTRfVJXrFLSDDxEuXmkEtXcY95j9qPeM74IV1Zfc5nSB2YjrKPAftsA3UZpTsLpGvK-Q7u52OEb0sLg0CvZGwqx3a07T1MreW-lZ1g-1ZcBxWsmbac7JsVIXRvxJSS-iCZNw05HSNQC_GfFISCng3G2JpQtOjsuykAliSOJp8msUUcCpwU0TqxX5zSuK66BhlDHtg0gGYpaQMjJw';
+
 export const AD_PLACEHOLDER_PREFIX = 'adunit-REPLACE';
 
 /** 广告调试日志（Console 里以 [pizza][ad] 开头）。接入期保持 true，正式上线后可改 false。 */
