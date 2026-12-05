@@ -1,11 +1,13 @@
 /**
  * GameCore.ts
  * 纯逻辑核心引擎：
- * 状态机（TITLE / STAGE_SELECT / PLAYING / PAUSED / ROUND_SUMMARY / LAB / LEADERBOARD / CATALOG / CODE_INPUT / GAME_OVER）、
- * 8 大主厨订单闯关关卡、逐块局部倾角摇晃与边缘碰撞反弹物理、动态风力与移动餐盘、9 款特殊风味机制、输入缓冲与本地持久存档。
+ * 状态机（TITLE / EVENTS / STAGE_SELECT / PLAYING / PAUSED / ROUND_SUMMARY / LAB / LEADERBOARD / CATALOG / CODE_INPUT / GAME_OVER）、
+ * 60 关主厨订单、逐块局部倾角摇晃与边缘碰撞反弹物理、动态风力与移动餐盘、多款特殊风味机制、输入缓冲与本地持久存档。
  * 严格遵循跨平台规范：零 DOM 依赖、零 window/document/localStorage 直接调用。
  */
 
+import { clampPhysicsConfig, encodePhysicsCode } from './challengeCode';
+import OFFICIAL_RECIPE_SOURCE from './official-recipes.json';
 import {
   CloudRankResult,
   IPlatformAdapter,
@@ -14,7 +16,12 @@ import {
   LOGICAL_HEIGHT,
   LOGICAL_WIDTH,
 } from '../platform/PlatformAdapter';
-import { ANCHOR_FLAVOR_INDEX, PIZZA_FLAVORS, PizzaFlavorMeta } from './ResourceManager';
+import {
+  ANCHOR_FLAVOR_INDEX,
+  PIZZA_FLAVORS,
+  PizzaFlavorMeta,
+  PizzaSkinPaint,
+} from './ResourceManager';
 
 export type GameState =
   | 'TITLE'
@@ -31,6 +38,7 @@ export type GameState =
   | 'CODE_INPUT'
   | 'DAILY_CHALLENGE'
   | 'CHAPTER_STORY'
+  | 'EVENTS'
   | 'DAILY_SIGNIN'
   | 'GAME_OVER';
 
@@ -264,13 +272,10 @@ export interface DailySigninState {
   totalSignins: number;
 }
 
-export interface PizzaSkinMeta {
-  id: string;
+export interface PizzaSkinMeta extends PizzaSkinPaint {
   name: string;
   tagline: string;
   priceDays: number;
-  crustTint: string;
-  toppingStyle: 'classic' | 'extra_cheese' | 'hellfire' | 'frozen';
 }
 
 export const PIZZA_SKINS: PizzaSkinMeta[] = [
@@ -280,8 +285,48 @@ export const PIZZA_SKINS: PizzaSkinMeta[] = [
   { id: 'veggie', name: '冰冻蔬菜', tagline: '极地冰霜薄荷与冷鲜时蔬', priceDays: 6, crustTint: '#38BDF8', toppingStyle: 'frozen' },
 ];
 
+/** 签到主厨称号：纯文字收藏，不占用道具经济；按 7 天签到节奏解锁。 */
+export interface PizzaTitle {
+  id: string;
+  name: string;
+  rewardDay: number;
+  color: string;
+}
+
+export const PIZZA_TITLES: PizzaTitle[] = [
+  { id: 'steady', name: '稳塔主厨', rewardDay: 1, color: '#F59E0B' },
+  { id: 'three', name: '三日主厨', rewardDay: 3, color: '#FBBF24' },
+  { id: 'fire', name: '火候大师', rewardDay: 5, color: '#FB923C' },
+  { id: 'seven', name: '七日主厨', rewardDay: 7, color: '#FDE047' },
+];
+
+export const DEFAULT_PIZZA_TITLE: PizzaTitle = {
+  id: 'rookie',
+  name: '见习学徒',
+  rewardDay: 0,
+  color: '#94A3B8',
+};
+
+export interface OfficialChallengeRecipe extends RecipeCard {
+  code: string;
+  ruleTag: string;
+  targetHeight: number;
+  official: true;
+  /** 该配方加入官方池的周次；用于“本周新”。基础 20 条为空。 */
+  week?: string;
+}
+
+/**
+ * 官方 20 条精选配方：既是今日怪物理的轮换池，也是云端不可用时的热门码 fallback。
+ * 全部只用现有物理参数，不依赖新规则字段；后续可继续追加。
+ */
+const OFFICIAL_RECIPE_DEFS = OFFICIAL_RECIPE_SOURCE as Array<
+  Omit<OfficialChallengeRecipe, 'code' | 'official'>
+>;
+
 const STORAGE_PIZZA_SKIN_KEY = 'pizza_tower_skin_v1';
 const STORAGE_PIZZA_SKINS_KEY = 'pizza_tower_skins_v1';
+const STORAGE_PIZZA_TITLES_KEY = 'pizza_tower_titles_v1';
 
 export type LeaderboardTab = 'STAGE' | 'CLASSIC' | 'CHALLENGE' | 'WEEKLY';
 
@@ -300,6 +345,9 @@ const STORAGE_WEEKLY_KEY = 'pizza_tower_weekly_v1';
 const STORAGE_STORY_KEY = 'pizza_tower_story_v1';
 const STORAGE_SIGNIN_KEY = 'pizza_tower_signin_v1';
 
+/** 云端榜单在内存中的统一缓存时长：开榜/切 Tab 60 秒内复用，避免每次请求云函数。 */
+const CLOUD_RANK_CACHE_TTL_MS = 60_000;
+
 const ALIAS_ALPHABET = '0123456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 
 const BASE36 = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
@@ -315,6 +363,27 @@ export function getIsoWeekKey(date: Date = new Date()): string {
   const yearStart = Date.UTC(isoYear, 0, 1);
   const weekNo = Math.ceil(((utc.getTime() - yearStart) / 86_400_000 + 1) / 7);
   return `${isoYear}-W${String(weekNo).padStart(2, '0')}`;
+}
+
+/** FNV-1a 字符串哈希：用于挑战码/日期/周次的稳定种子。 */
+function hashSeed(input: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+/** 固定种子的 PRNG；同码/同日/同周的玩法随机序列完全一致。 */
+function mulberry32(seed: number): () => number {
+  let t = seed >>> 0;
+  return () => {
+    t = (t + 0x6d2b79f5) | 0;
+    let r = Math.imul(t ^ (t >>> 15), 1 | t);
+    r ^= r + Math.imul(r ^ (r >>> 7), 61 | r);
+    return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
+  };
 }
 
 function clampInt(value: unknown, min: number, max: number): number {
@@ -355,8 +424,8 @@ export const STAGE_CHAPTERS: StageChapterInfo[] = [
 
 const CHAPTER_STAGE_NAMES: string[][] = [
   [
-    '新手试营业', '街角微风夜', '旋转传送台', '早茶香蒜席', '暖灯双人餐',
-    '街坊小聚会', '红酒奶酪拼', '柴火慢烤摊', '街口周末夜', '小馆周年庆',
+    '新手试营业', '窗边暖灯', '街角小桌', '早茶香蒜席', '暖灯双人餐',
+    '街角微风夜', '街坊小聚会', '红酒奶酪拼', '柴火慢烤摊', '小馆周年庆',
   ],
   [
     '夜市初开张', '炭火辣香摊', '夜风霓虹桌', '摇摆小推车', '蒜香芝士节',
@@ -451,6 +520,162 @@ export const CHAPTER_STORIES: ChapterStoryEntry[] = [
   },
 ];
 
+interface EarlyStageTuning {
+  targetHeight: number;
+  windMax: number;
+  windPeriod: number;
+  platterAmp: number;
+  platterSpeed: number;
+  gravity: number;
+  wobbleSpeed: number;
+  wobbleRange: number;
+  friction: number;
+  bounciness: number;
+  specialRatio: number;
+  twoStarMult: number;
+  threeStarMult: number;
+}
+
+/**
+ * 前 20 关按 5 关一个机制块手工铺新手节奏：
+ * 1-5 平稳无特殊机制；6-10 只加阵风；11-15 只加移动餐盘；16-20 阵风 + 移动餐盘。
+ * 2/3 星分数线在前 10 关从 50/75 缓升到 68/102，避免新手一上来就卡三星。
+ */
+const EARLY_STAGE_TUNING: EarlyStageTuning[] = [
+  { targetHeight: 6, windMax: 0, windPeriod: 6.0, platterAmp: 0, platterSpeed: 0, gravity: 1.0, wobbleSpeed: 1.55, wobbleRange: 80, friction: 1.18, bounciness: 0.16, specialRatio: 0.08, twoStarMult: 50, threeStarMult: 75 },
+  { targetHeight: 6, windMax: 0, windPeriod: 6.0, platterAmp: 0, platterSpeed: 0, gravity: 1.02, wobbleSpeed: 1.6, wobbleRange: 82, friction: 1.16, bounciness: 0.16, specialRatio: 0.1, twoStarMult: 52, threeStarMult: 78 },
+  { targetHeight: 7, windMax: 0, windPeriod: 6.0, platterAmp: 0, platterSpeed: 0, gravity: 1.04, wobbleSpeed: 1.65, wobbleRange: 84, friction: 1.14, bounciness: 0.16, specialRatio: 0.12, twoStarMult: 54, threeStarMult: 81 },
+  { targetHeight: 7, windMax: 0, windPeriod: 6.0, platterAmp: 0, platterSpeed: 0, gravity: 1.06, wobbleSpeed: 1.7, wobbleRange: 86, friction: 1.12, bounciness: 0.16, specialRatio: 0.14, twoStarMult: 56, threeStarMult: 84 },
+  { targetHeight: 8, windMax: 0, windPeriod: 6.0, platterAmp: 0, platterSpeed: 0, gravity: 1.08, wobbleSpeed: 1.75, wobbleRange: 88, friction: 1.1, bounciness: 0.17, specialRatio: 0.16, twoStarMult: 58, threeStarMult: 87 },
+  { targetHeight: 8, windMax: 20, windPeriod: 5.4, platterAmp: 0, platterSpeed: 0, gravity: 1.08, wobbleSpeed: 1.8, wobbleRange: 90, friction: 1.08, bounciness: 0.17, specialRatio: 0.18, twoStarMult: 60, threeStarMult: 90 },
+  { targetHeight: 8, windMax: 26, windPeriod: 5.2, platterAmp: 0, platterSpeed: 0, gravity: 1.1, wobbleSpeed: 1.84, wobbleRange: 92, friction: 1.06, bounciness: 0.17, specialRatio: 0.2, twoStarMult: 62, threeStarMult: 93 },
+  { targetHeight: 9, windMax: 32, windPeriod: 5.0, platterAmp: 0, platterSpeed: 0, gravity: 1.12, wobbleSpeed: 1.88, wobbleRange: 94, friction: 1.04, bounciness: 0.17, specialRatio: 0.22, twoStarMult: 64, threeStarMult: 96 },
+  { targetHeight: 9, windMax: 38, windPeriod: 4.8, platterAmp: 0, platterSpeed: 0, gravity: 1.14, wobbleSpeed: 1.92, wobbleRange: 96, friction: 1.02, bounciness: 0.18, specialRatio: 0.24, twoStarMult: 66, threeStarMult: 99 },
+  { targetHeight: 10, windMax: 44, windPeriod: 4.6, platterAmp: 0, platterSpeed: 0, gravity: 1.16, wobbleSpeed: 1.96, wobbleRange: 98, friction: 1.0, bounciness: 0.18, specialRatio: 0.26, twoStarMult: 68, threeStarMult: 102 },
+  { targetHeight: 10, windMax: 0, windPeriod: 6.0, platterAmp: 10, platterSpeed: 1.1, gravity: 1.14, wobbleSpeed: 1.95, wobbleRange: 100, friction: 1.02, bounciness: 0.18, specialRatio: 0.24, twoStarMult: 75, threeStarMult: 112 },
+  { targetHeight: 10, windMax: 0, windPeriod: 6.0, platterAmp: 14, platterSpeed: 1.15, gravity: 1.18, wobbleSpeed: 2.0, wobbleRange: 102, friction: 1.0, bounciness: 0.18, specialRatio: 0.26, twoStarMult: 75, threeStarMult: 112 },
+  { targetHeight: 11, windMax: 0, windPeriod: 6.0, platterAmp: 18, platterSpeed: 1.2, gravity: 1.22, wobbleSpeed: 2.05, wobbleRange: 104, friction: 0.98, bounciness: 0.18, specialRatio: 0.28, twoStarMult: 75, threeStarMult: 112 },
+  { targetHeight: 11, windMax: 0, windPeriod: 6.0, platterAmp: 22, platterSpeed: 1.25, gravity: 1.26, wobbleSpeed: 2.1, wobbleRange: 106, friction: 0.96, bounciness: 0.18, specialRatio: 0.3, twoStarMult: 75, threeStarMult: 112 },
+  { targetHeight: 12, windMax: 0, windPeriod: 6.0, platterAmp: 26, platterSpeed: 1.3, gravity: 1.3, wobbleSpeed: 2.15, wobbleRange: 108, friction: 0.94, bounciness: 0.18, specialRatio: 0.32, twoStarMult: 75, threeStarMult: 112 },
+  { targetHeight: 12, windMax: 28, windPeriod: 5.0, platterAmp: 10, platterSpeed: 1.1, gravity: 1.28, wobbleSpeed: 2.12, wobbleRange: 106, friction: 0.96, bounciness: 0.18, specialRatio: 0.3, twoStarMult: 75, threeStarMult: 112 },
+  { targetHeight: 12, windMax: 34, windPeriod: 4.8, platterAmp: 14, platterSpeed: 1.15, gravity: 1.31, wobbleSpeed: 2.17, wobbleRange: 108, friction: 0.94, bounciness: 0.18, specialRatio: 0.32, twoStarMult: 75, threeStarMult: 112 },
+  { targetHeight: 13, windMax: 40, windPeriod: 4.6, platterAmp: 18, platterSpeed: 1.2, gravity: 1.34, wobbleSpeed: 2.22, wobbleRange: 110, friction: 0.92, bounciness: 0.19, specialRatio: 0.34, twoStarMult: 75, threeStarMult: 112 },
+  { targetHeight: 13, windMax: 46, windPeriod: 4.4, platterAmp: 22, platterSpeed: 1.25, gravity: 1.37, wobbleSpeed: 2.27, wobbleRange: 112, friction: 0.9, bounciness: 0.19, specialRatio: 0.36, twoStarMult: 75, threeStarMult: 112 },
+  { targetHeight: 14, windMax: 52, windPeriod: 4.2, platterAmp: 26, platterSpeed: 1.3, gravity: 1.4, wobbleSpeed: 2.32, wobbleRange: 114, friction: 0.88, bounciness: 0.19, specialRatio: 0.38, twoStarMult: 75, threeStarMult: 112 },
+];
+
+interface LateStageTuning {
+  targetHeight: number;
+  windMax: number;
+  windPeriod: number;
+  platterAmp: number;
+  platterSpeed: number;
+  gravity: number;
+  wobbleSpeed: number;
+  wobbleRange: number;
+  friction: number;
+  bounciness: number;
+  specialRatio: number;
+}
+
+/**
+ * 21-60 关的 5 关一机制块：
+ * 21-25 中强风；26-30 风+移动盘；
+ * 31-35 高重力；36-40 高重力+快摆；
+ * 41-45 低摩擦；46-50 低摩擦+风；
+ * 51-55 全要素；56-60 全要素强化。
+ */
+function buildLateStageTuning(i: number): LateStageTuning {
+  const block = Math.max(0, Math.min(7, Math.floor((i - 20) / 5)));
+  const k = Math.max(0, Math.min(4, (i - 20) % 5));
+  const targetHeight = Math.min(28, 14 + block * 2 + [0, 0, 1, 1, 2][k]);
+  const windMax = [
+    [30, 38, 46, 54, 62],
+    [45, 52, 59, 66, 75],
+    [0, 0, 0, 0, 0],
+    [25, 30, 35, 40, 45],
+    [0, 0, 0, 0, 0],
+    [30, 36, 42, 48, 55],
+    [55, 60, 65, 70, 75],
+    [80, 86, 92, 98, 105],
+  ][block][k];
+  const platterAmp = [
+    [0, 0, 0, 0, 0],
+    [10, 13, 16, 19, 22],
+    [0, 0, 0, 0, 0],
+    [10, 12, 14, 16, 18],
+    [28, 30, 32, 34, 34],
+    [30, 31, 32, 33, 34],
+    [20, 22, 24, 26, 28],
+    [28, 30, 32, 34, 34],
+  ][block][k];
+
+  let gravity = 1.2;
+  let wobbleSpeed = 2.0;
+  let wobbleRange = 100;
+  let friction = 1.0;
+  let bounciness = 0.2;
+  if (block === 0) {
+    wobbleSpeed = 2.0 + k * 0.02;
+    friction = 1.02 - k * 0.01;
+  } else if (block === 1) {
+    gravity = 1.25;
+    wobbleSpeed = 2.1 + k * 0.02;
+    wobbleRange = 104;
+    friction = 1.0 - k * 0.012;
+    bounciness = 0.22;
+  } else if (block === 2) {
+    gravity = 1.55 + k * 0.02;
+    wobbleSpeed = 2.45 + k * 0.03;
+    friction = 1.1 - k * 0.016;
+    bounciness = 0.16;
+  } else if (block === 3) {
+    gravity = 1.6 + k * 0.02;
+    wobbleSpeed = 2.7 + k * 0.04;
+    wobbleRange = 102;
+    friction = 1.0 - k * 0.016;
+    bounciness = 0.18;
+  } else if (block === 4) {
+    gravity = 1.25;
+    wobbleSpeed = 2.3 + k * 0.03;
+    wobbleRange = 106;
+    friction = 0.7 - k * 0.03;
+    bounciness = 0.3;
+  } else if (block === 5) {
+    gravity = 1.3;
+    wobbleSpeed = 2.4 + k * 0.03;
+    wobbleRange = 108;
+    friction = 0.62 - k * 0.024;
+    bounciness = 0.32;
+  } else if (block === 6) {
+    gravity = 1.3 + k * 0.02;
+    wobbleSpeed = 2.4 + k * 0.04;
+    wobbleRange = 108;
+    friction = 0.8 - k * 0.02;
+    bounciness = 0.24;
+  } else {
+    gravity = 1.45 + k * 0.02;
+    wobbleSpeed = 2.7 + k * 0.04;
+    wobbleRange = 110;
+    friction = 0.7 - k * 0.02;
+    bounciness = 0.26;
+  }
+
+  return {
+    targetHeight,
+    windMax,
+    windPeriod: Number((5.0 - k * 0.15).toFixed(1)),
+    platterAmp,
+    platterSpeed: Number((1.3 + k * 0.06).toFixed(2)),
+    gravity: Number(gravity.toFixed(2)),
+    wobbleSpeed: Number(wobbleSpeed.toFixed(2)),
+    wobbleRange,
+    friction: Number(friction.toFixed(2)),
+    bounciness: Number(bounciness.toFixed(2)),
+    specialRatio: Math.min(0.42, Number((0.28 + block * 0.015 + k * 0.01).toFixed(2))),
+  };
+}
+
 function buildCampaignStages(): StageDefinition[] {
   const stages: StageDefinition[] = [];
   for (let i = 0; i < 60; i++) {
@@ -459,9 +684,11 @@ function buildCampaignStages(): StageDefinition[] {
     const localIdx = i % 10;
     const progress = i / 59; // 0 .. 1
 
-    const targetHeight = Math.min(28, 6 + Math.floor(i * 0.37));
-    const twoStarScore = Math.round(targetHeight * (68 + chapter * 7));
-    const threeStarScore = Math.round(targetHeight * (102 + chapter * 10));
+    const early = i < EARLY_STAGE_TUNING.length ? EARLY_STAGE_TUNING[i] : null;
+    const late = i >= EARLY_STAGE_TUNING.length ? buildLateStageTuning(i) : null;
+    const targetHeight = early?.targetHeight ?? late?.targetHeight ?? Math.min(28, 6 + Math.floor(i * 0.37));
+    const twoStarScore = Math.round(targetHeight * (early?.twoStarMult ?? (68 + chapter * 7)));
+    const threeStarScore = Math.round(targetHeight * (early?.threeStarMult ?? (102 + chapter * 10)));
 
     // 各章节特色机制分布
     let windMax = 0;
@@ -474,7 +701,27 @@ function buildCampaignStages(): StageDefinition[] {
     let friction = 1.12 - progress * 0.24;
     let bounciness = 0.17 + (localIdx % 3) * 0.03;
 
-    if (chapter === 0) {
+    if (early) {
+      windMax = early.windMax;
+      windPeriod = early.windPeriod;
+      platterMoveAmp = early.platterAmp;
+      platterMoveSpeed = early.platterSpeed;
+      gravity = early.gravity;
+      wobbleSpeed = early.wobbleSpeed;
+      wobbleRange = early.wobbleRange;
+      friction = early.friction;
+      bounciness = early.bounciness;
+    } else if (late) {
+      windMax = late.windMax;
+      windPeriod = late.windPeriod;
+      platterMoveAmp = late.platterAmp;
+      platterMoveSpeed = late.platterSpeed;
+      gravity = late.gravity;
+      wobbleSpeed = late.wobbleSpeed;
+      wobbleRange = late.wobbleRange;
+      friction = late.friction;
+      bounciness = late.bounciness;
+    } else if (chapter === 0) {
       if (localIdx % 3 === 1) windMax = 35 + localIdx * 6;
       if (localIdx % 3 === 2) {
         platterMoveAmp = 18 + localIdx * 2.5;
@@ -534,7 +781,11 @@ function buildCampaignStages(): StageDefinition[] {
       windPeriod: Number(windPeriod.toFixed(1)),
       platterMoveAmp: Math.round(platterMoveAmp),
       platterMoveSpeed: Number(platterMoveSpeed.toFixed(2)),
-      specialRatio: Math.min(0.65, Number((0.18 + progress * 0.45).toFixed(2))),
+      specialRatio: early
+        ? early.specialRatio
+        : late
+          ? late.specialRatio
+          : Math.min(0.65, Number((0.18 + progress * 0.45).toFixed(2))),
       config: {
         gravity: Number(gravity.toFixed(2)),
         wobbleSpeed: Number(wobbleSpeed.toFixed(2)),
@@ -582,10 +833,29 @@ export class GameCore {
   // ... kept intact below
 
   private platform: IPlatformAdapter;
+  private analyticsRun: {
+    id: string;
+    mode: string;
+    stageId: number;
+    targetHeight: number;
+    startedAt: number;
+    boosters: number;
+  } | null = null;
+  private analyticsSeq = 0;
+  /** 当前局固定随机种子；挑战码/每日/每周同码同种子，保证公平可比。 */
+  public runSeed = 0;
+  public runSeedKey = '';
+  public challengeOpponentAlias = '';
+  public challengeOriginalTarget = 0;
+  private flavorRng: () => number = Math.random;
+  private glazeRng: () => number = Math.random;
+  private windPhaseOffset = 0;
 
   public state: GameState = 'TITLE';
   public previousState: GameState = 'TITLE';
   public howToPlayReturnState: GameState = 'PAUSED';
+  /** 活动中心返回位置：从主页或工坊进入，关闭时回到对应页面。 */
+  public eventsReturnState: GameState = 'TITLE';
 
   public highContrast = false;
   public reducedMotion = false;
@@ -593,14 +863,17 @@ export class GameCore {
   public activeConfig: PhysicsConfig = { ...DEFAULT_PHYSICS };
   public customConfig: PhysicsConfig = { ...DEFAULT_PHYSICS };
   public labModeConfigs: PhysicsConfig[] = [];
-  public activeModeName = '经典模式';
+  public activeModeName = '无尽冲分';
   public activeChallengeCode = 'CLASSIC';
   public activeStage: StageDefinition | null = null;
   public activeRecipeId: string | null = null;
   public isLabDailyRun = false;
   public labViewMode: 'CASUAL' | 'ADVANCED' = 'CASUAL';
+  public labTab: 'RECIPES' | 'CODES' = 'RECIPES';
   public isTestingLabChallenge = false;
   public labVerifiedCode: string | null = null;
+  public remixOfCode: string | null = null;
+  public remixSourceName = '';
 
   public stageProgress: Record<number, StageProgressEntry> = {};
   public stageSelectPage = 0;
@@ -609,6 +882,7 @@ export class GameCore {
   public catalogTab: 'FLAVORS' | 'SKINS' = 'FLAVORS';
   public selectedPizzaSkin: string = 'classic';
   public unlockedPizzaSkins: Record<string, boolean> = { classic: true, cheese: false, spicy: false, veggie: false };
+  public unlockedTitleIds: string[] = [];
   public lastClearedStars = 0;
   public seenChapterStories: number[] = [];
   public pendingChapterStory: number | null = null;
@@ -740,8 +1014,10 @@ export class GameCore {
   /** 云端全服三榜 + 本周榜缓存（未配置时 status=disabled）。 */
   public cloudRanks: Partial<Record<LeaderboardTab, CloudRankResult>> = {};
   public cloudRankLoading: Partial<Record<LeaderboardTab, boolean>> = {};
-  private weeklyRankCache: { weekKey: string; fetchedAt: number; result: CloudRankResult } | null =
-    null;
+  /** 四个分类共用的 60 秒云端榜单缓存；WEEKLY 额外按 weekKey 隔离。 */
+  private cloudRankCache: Partial<
+    Record<LeaderboardTab, { fetchedAt: number; weekKey?: string; result: CloudRankResult }>
+  > = {};
   /** 好友目标（来自分享卡片的 h / s）；无尽/趣味好友局都会在结算页显示。 */
   public challengeTarget: { height: number; score: number } | null = null;
   /** 匿名代号（不取微信头像昵称）。 */
@@ -780,6 +1056,7 @@ export class GameCore {
   public readonly presets: PresetChallenge[];
   public readonly recipeCards: RecipeCard[];
   public readonly weeklyThemes: WeeklyThemeDefinition[];
+  public readonly officialChallengeRecipes: OfficialChallengeRecipe[];
 
   constructor(platform: IPlatformAdapter) {
     this.platform = platform;
@@ -999,74 +1276,31 @@ export class GameCore {
       },
     ];
 
-    this.weeklyThemes = [
-      ...this.presets.map((p, idx) => ({
-        id: `preset_${idx}`,
-        name: p.name,
-        tag: p.tag,
-        config: this.clampConfig(p.config),
-      })),
-      {
-        id: 'weekly_hurricane',
-        name: '飓风高塔',
-        tag: '95级强风 + 快摆速 · 逆风预判冲顶',
-        config: this.clampConfig({
-          gravity: 1.3,
-          wobbleSpeed: 2.6,
-          wobbleRange: 100,
-          friction: 0.95,
-          bounciness: 0.2,
-          windMax: 95,
-          platterMoveAmp: 10,
-          labMode: 2,
-        }),
-      },
-      {
-        id: 'weekly_maglev',
-        name: '磁浮滑盘',
-        tag: '宽幅移动餐盘 + 低摩擦 · 预判落点',
-        config: this.clampConfig({
-          gravity: 1.25,
-          wobbleSpeed: 2.3,
-          wobbleRange: 106,
-          friction: 0.6,
-          bounciness: 0.25,
-          windMax: 20,
-          platterMoveAmp: 32,
-          labMode: 3,
-        }),
-      },
-      {
-        id: 'weekly_bounce',
-        name: 'Q弹派对',
-        tag: '超高弹性 + 慢落飘浮 · 稳住回弹节奏',
-        config: this.clampConfig({
-          gravity: 0.8,
-          wobbleSpeed: 1.8,
-          wobbleRange: 114,
-          friction: 1.0,
-          bounciness: 0.55,
-          windMax: 25,
-          platterMoveAmp: 12,
-          labMode: 1,
-        }),
-      },
-      {
-        id: 'weekly_turbo',
-        name: '极速烤箱',
-        tag: '高重力极速坠落 · 零风稳扎稳打',
-        config: this.clampConfig({
-          gravity: 2.05,
-          wobbleSpeed: 3.0,
-          wobbleRange: 92,
-          friction: 1.2,
-          bounciness: 0.1,
-          windMax: 0,
-          platterMoveAmp: 16,
-          labMode: 0,
-        }),
-      },
+    // 周主题也从官方精选池里取，避免和每日怪物理/UGC 内容脱节
+    const weeklyRecipeIds = [
+      'off_moon',
+      'off_gale',
+      'off_ice',
+      'off_maglev',
+      'off_quake',
+      'off_bounce',
+      'off_sticky',
+      'off_hell',
     ];
+    this.weeklyThemes = weeklyRecipeIds
+      .map((id) => OFFICIAL_RECIPE_DEFS.find((def) => def.id === id))
+      .filter((def): def is (typeof OFFICIAL_RECIPE_DEFS)[number] => Boolean(def))
+      .map((def) => ({
+        id: `weekly_${def.id}`,
+        name: def.name,
+        tag: def.desc,
+        config: this.clampConfig(def.config),
+      }));
+    this.officialChallengeRecipes = OFFICIAL_RECIPE_DEFS.map((def) => ({
+      ...def,
+      code: this.encodeChallengeCode(def.config),
+      official: true as const,
+    }));
 
     this.initDefaultStages();
     this.loadPersistentState();
@@ -1074,6 +1308,14 @@ export class GameCore {
     this.ensureDailyBoosterGift();
     this.ensureLabDailyDate();
     this.ensureWeeklyStateWeek();
+    this.trackEvent('session_start', {
+      date: this.todayKey(),
+      week: this.getWeekKey(),
+      total_signins: this.signinState.totalSignins,
+      cleared_stages: this.getClearedStageCount(),
+      unlocked_flavors: this.getUnlockedFlavorCount(),
+      unlocked_skins: PIZZA_SKINS.filter((skin) => this.unlockedPizzaSkins[skin.id]).length,
+    });
   }
 
   private initDefaultStages(): void {
@@ -1226,6 +1468,25 @@ export class GameCore {
       } catch {}
     }
     this.unlockedPizzaSkins['classic'] = true;
+    // 存档里若记录了未解锁的外观（旧档/异常档），回退到默认外观
+    if (!this.unlockedPizzaSkins[this.selectedPizzaSkin]) {
+      this.selectedPizzaSkin = 'classic';
+    }
+
+    const rawTitles = this.platform.loadData(STORAGE_PIZZA_TITLES_KEY);
+    if (rawTitles) {
+      try {
+        const parsed = JSON.parse(rawTitles) as unknown[];
+        if (Array.isArray(parsed)) {
+          const allowed = new Set(PIZZA_TITLES.map((t) => t.id));
+          this.unlockedTitleIds = Array.from(
+            new Set(parsed.map((id) => String(id)).filter((id) => allowed.has(id))),
+          );
+        }
+      } catch {
+        // ignore
+      }
+    }
 
     const rawPrefs = this.platform.loadData(STORAGE_PREFS_KEY);
     if (rawPrefs) {
@@ -1486,26 +1747,34 @@ export class GameCore {
     this.signinState.totalSignins = (this.signinState.totalSignins || 0) + 1;
 
     const rewardDay = ((this.signinState.streakDays - 1) % 7) + 1;
-    if (rewardDay === 1 || rewardDay === 3) {
-      this.boosters.shield = Math.min(MAX_BOOSTER_STOCK, this.boosters.shield + 1);
-    } else if (rewardDay === 2 || rewardDay === 4) {
-      this.boosters.honey = Math.min(MAX_BOOSTER_STOCK, this.boosters.honey + 1);
-    } else if (rewardDay === 5 || rewardDay === 6) {
-      this.boosters.glaze = Math.min(MAX_BOOSTER_STOCK, this.boosters.glaze + 1);
+
+    // 签到改为外观/称号奖励，不再发道具/风味，避免和每日订单叠加造成道具通胀。
+    let reward = 'none';
+    if (rewardDay === 2) {
+      reward = 'skin_cheese';
+      this.unlockPizzaSkin('cheese');
+    } else if (rewardDay === 4) {
+      reward = 'skin_spicy';
+      this.unlockPizzaSkin('spicy');
+    } else if (rewardDay === 6) {
+      reward = 'skin_veggie';
+      this.unlockPizzaSkin('veggie');
     } else {
-      this.boosters.shield = Math.min(MAX_BOOSTER_STOCK, this.boosters.shield + 1);
-      this.boosters.honey = Math.min(MAX_BOOSTER_STOCK, this.boosters.honey + 1);
-      this.boosters.glaze = Math.min(MAX_BOOSTER_STOCK, this.boosters.glaze + 1);
-      this.boosters.magnet = Math.min(MAX_BOOSTER_STOCK, this.boosters.magnet + 1);
-      const lockedIdxs = this.unlockedFlavors.map((v, i) => v ? -1 : i).filter(i => i >= 0);
-      if (lockedIdxs.length > 0) {
-        const unlockIdx = lockedIdxs[0];
-        this.unlockedFlavors[unlockIdx] = true;
-        this.platform.saveData(STORAGE_CATALOG_KEY, JSON.stringify(this.unlockedFlavors));
+      const title = PIZZA_TITLES.find((t) => t.rewardDay === rewardDay);
+      if (title) {
+        reward = `title_${title.id}`;
+        if (this.unlockTitle(title.id)) {
+          this.showToast(`签到奖励：获得主厨称号「${title.name}」！`, 3.0);
+        }
       }
     }
-    this.saveBoosters();
     this.saveSigninState();
+    this.trackEvent('signin_claim', {
+      day: rewardDay,
+      streak: this.signinState.streakDays,
+      total: this.signinState.totalSignins,
+      reward,
+    });
     return true;
   }
 
@@ -1560,6 +1829,19 @@ export class GameCore {
     code: string;
   } {
     const weekKey = weekKeyOverride ?? this.getWeekKey();
+    // 到周的新官方配方自动成为本周主题；没有新内容时才回退到官方主题池
+    const weekNew = this.getActiveOfficialRecipes(weekKey).filter((r) => r.week === weekKey);
+    if (weekNew.length > 0) {
+      const theme = weekNew[hashSeed(weekKey) % weekNew.length];
+      return {
+        weekKey,
+        themeName: theme.name,
+        tag: theme.desc,
+        config: this.clampConfig(theme.config),
+        code: theme.code,
+      };
+    }
+
     let hash = 2166136261;
     for (let i = 0; i < weekKey.length; i++) {
       hash ^= weekKey.charCodeAt(i);
@@ -1579,9 +1861,12 @@ export class GameCore {
 
   public getWeeklyLocalRecords(weekKeyOverride?: string): WeeklyRecordEntry[] {
     const wk = weekKeyOverride ?? this.getWeekKey();
-    return this.weeklyState.records
+    const sorted = this.weeklyState.records
       .filter((r) => r.weekKey === wk)
       .sort((a, b) => b.score - a.score || b.height - a.height || b.timestamp - a.timestamp);
+    // 云端周榜按 openid 每人只保留最好一条；本地兜底也按同一口径只展示本周最佳，
+    // 避免同一玩家多局记录刷屏，导致本地名次与云端不可比。
+    return sorted.slice(0, 1);
   }
 
   public startWeeklyChallenge(): void {
@@ -1601,8 +1886,10 @@ export class GameCore {
     this.isWeeklyRun = true;
     this.weeklyRunKey = weekKey;
     this.resetRunState();
+    this.setRunSeed(`weekly|v1|${weekKey}|${code}`);
     this.state = 'PLAYING';
     this.platform.noteRunStarted();
+    this.beginAnalyticsRun('weekly', { week_key: weekKey, theme: themeName });
   }
 
   private yesterdayKey(): string {
@@ -1716,6 +2003,22 @@ export class GameCore {
     }
   }
 
+  /** 当前展示的最高档签到称号；没有解锁任何称号时返回见习学徒。 */
+  public getActiveTitle(): PizzaTitle {
+    const owned = PIZZA_TITLES.filter((t) => this.unlockedTitleIds.includes(t.id));
+    owned.sort((a, b) => b.rewardDay - a.rewardDay);
+    return owned[0] ?? DEFAULT_PIZZA_TITLE;
+  }
+
+  private unlockTitle(titleId: string): boolean {
+    if (this.unlockedTitleIds.includes(titleId)) return false;
+    const title = PIZZA_TITLES.find((t) => t.id === titleId);
+    if (!title) return false;
+    this.unlockedTitleIds = [...this.unlockedTitleIds, title.id];
+    this.platform.saveData(STORAGE_PIZZA_TITLES_KEY, JSON.stringify(this.unlockedTitleIds));
+    return true;
+  }
+
   private recomputeBestScore(): void {
     let best = 0;
     let maxH = 0;
@@ -1736,16 +2039,7 @@ export class GameCore {
   }
 
   public clampConfig(cfg: PhysicsConfig): PhysicsConfig {
-    return {
-      gravity: Math.round(Math.max(0.55, Math.min(2.4, cfg.gravity)) * 20) / 20,
-      wobbleSpeed: Math.round(Math.max(1.2, Math.min(3.8, cfg.wobbleSpeed)) * 10) / 10,
-      wobbleRange: Math.round(Math.max(70, Math.min(130, cfg.wobbleRange))),
-      friction: Math.round(Math.max(0.45, Math.min(1.5, cfg.friction)) * 20) / 20,
-      bounciness: Math.round(Math.max(0.05, Math.min(0.55, cfg.bounciness)) * 20) / 20,
-      windMax: Math.round(Math.max(0, Math.min(120, cfg.windMax ?? 0)) / 5) * 5,
-      platterMoveAmp: Math.round(Math.max(0, Math.min(36, cfg.platterMoveAmp ?? 0)) / 2) * 2,
-      labMode: Math.max(0, Math.min(3, Math.round(cfg.labMode ?? 0))),
-    };
+    return clampPhysicsConfig(cfg);
   }
 
   public saveCustomConfig(): void {
@@ -1756,6 +2050,8 @@ export class GameCore {
   }
 
   public selectLabPreset(idx: number): void {
+    this.remixOfCode = null;
+    this.remixSourceName = '';
     const safeIdx = Math.max(0, Math.min(this.presets.length - 1, idx));
     const currentIdx = Math.max(0, Math.min(this.presets.length - 1, this.customConfig.labMode ?? 0));
     this.labModeConfigs[currentIdx] = this.clampConfig(this.customConfig);
@@ -1767,6 +2063,8 @@ export class GameCore {
   }
 
   public resetLabCurrentMode(): void {
+    this.remixOfCode = null;
+    this.remixSourceName = '';
     const idx = Math.max(0, Math.min(this.presets.length - 1, this.customConfig.labMode ?? 0));
     const base = this.presets[idx]?.config ?? DEFAULT_PHYSICS;
     this.customConfig = this.clampConfig({ ...base, labMode: idx });
@@ -1775,55 +2073,7 @@ export class GameCore {
   }
 
   public encodeChallengeCode(cfg: PhysicsConfig): string {
-    const c = this.clampConfig(cfg);
-    const gIdx = Math.min(35, Math.max(0, Math.round(((c.gravity - 0.55) / 1.85) * 35)));
-    const wIdx = Math.min(35, Math.max(0, Math.round(((c.wobbleSpeed - 1.2) / 2.6) * 35)));
-    const rIdx = Math.min(35, Math.max(0, Math.round(((c.wobbleRange - 70) / 60) * 35)));
-    const fIdx = Math.min(35, Math.max(0, Math.round(((c.friction - 0.45) / 1.05) * 35)));
-    const bIdx = Math.min(35, Math.max(0, Math.round(((c.bounciness - 0.05) / 0.5) * 35)));
-    const windVal = c.windMax ?? 0;
-    const platterVal = c.platterMoveAmp ?? 0;
-    const modeVal = c.labMode ?? 0;
-
-    if (windVal === 0 && platterVal === 0 && modeVal === 0) {
-      const check = (gIdx * 3 + wIdx * 5 + rIdx * 7 + fIdx * 11 + bIdx * 13) % 36;
-      return (
-        'PZ-' +
-        BASE36[gIdx] +
-        BASE36[wIdx] +
-        BASE36[rIdx] +
-        BASE36[fIdx] +
-        BASE36[bIdx] +
-        BASE36[check]
-      );
-    }
-
-    const windIdx = Math.min(35, Math.max(0, Math.round((windVal / 120) * 35)));
-    const platterIdx = Math.min(35, Math.max(0, Math.round(platterVal)));
-    const modeIdx = Math.min(3, Math.max(0, modeVal));
-    const check9 =
-      (gIdx * 3 +
-        wIdx * 5 +
-        rIdx * 7 +
-        fIdx * 11 +
-        bIdx * 13 +
-        windIdx * 17 +
-        platterIdx * 19 +
-        modeIdx * 23) %
-      36;
-
-    return (
-      'PZ-' +
-      BASE36[gIdx] +
-      BASE36[wIdx] +
-      BASE36[rIdx] +
-      BASE36[fIdx] +
-      BASE36[bIdx] +
-      BASE36[windIdx] +
-      BASE36[platterIdx] +
-      BASE36[modeIdx] +
-      BASE36[check9]
-    );
+    return encodePhysicsCode(cfg);
   }
 
   public decodeChallengeCode(rawCode: string): PhysicsConfig | null {
@@ -2053,10 +2303,116 @@ export class GameCore {
     this.stageGuideBanner = { title, detail, accent, timer: duration };
   }
 
+  /** 通用埋点入口：UI 层也可以上报分享/活动卡点击等事件。 */
+  public trackEvent(eventId: string, data: Record<string, string | number> = {}): void {
+    this.platform.reportEvent(eventId, data);
+  }
+
+  private getCurrentAnalyticsMode(): string {
+    if (this.activeStage) return 'stage';
+    if (this.isWeeklyRun) return 'weekly';
+    if (this.isLabDailyRun) return 'lab_daily';
+    if (this.activeModeName.startsWith('今日订单')) return 'daily';
+    if (this.activeChallengeCode === 'CLASSIC') return 'classic';
+    return 'challenge';
+  }
+
+  private beginAnalyticsRun(mode: string, extra: Record<string, string | number> = {}): void {
+    if (this.analyticsRun) this.endAnalyticsRun('interrupted');
+    const stageId = this.activeStage?.id ?? 0;
+    const targetHeight =
+      this.activeStage?.targetHeight ??
+      (mode === 'daily' ? this.dailyRun?.targetHeight ?? 0 : this.challengeTarget?.height ?? 0);
+    const boosters = Object.values(this.runBoosters).reduce((a, b) => a + b, 0);
+    this.analyticsRun = {
+      id: `${Date.now()}_${++this.analyticsSeq}`,
+      mode,
+      stageId,
+      targetHeight,
+      startedAt: Date.now(),
+      boosters,
+    };
+    this.trackEvent('run_start', {
+      run_id: this.analyticsRun.id,
+      mode,
+      stage_id: stageId,
+      target_height: targetHeight,
+      boosters,
+      seed: this.runSeed,
+      ...extra,
+    });
+    if (mode === 'stage' && this.activeStage) {
+      this.trackEvent('level_start', {
+        level_id: this.activeStage.id,
+        target_height: this.activeStage.targetHeight,
+        wind_max: this.activeStage.windMax,
+        platter_amp: this.activeStage.platterMoveAmp,
+      });
+    }
+  }
+
+  private endAnalyticsRun(result: string, extra: Record<string, string | number> = {}): void {
+    const run = this.analyticsRun;
+    if (!run) return;
+    const duration = Math.max(0, Math.round((Date.now() - run.startedAt) / 1000));
+    const base = {
+      run_id: run.id,
+      mode: run.mode,
+      stage_id: run.stageId,
+      result,
+      score: this.score,
+      height: this.stack.length,
+      perfect: this.perfectCount,
+      max_combo: this.maxCombo,
+      accuracy_pct: this.getAccuracyPct(),
+      duration_s: duration,
+      revived: this.revivedThisRun ? 1 : 0,
+    };
+    this.trackEvent('run_end', { ...base, ...extra });
+    if (run.mode === 'stage') {
+      const levelResult = result === 'stage_clear' ? 'clear' : result === 'game_over' ? 'fail' : result;
+      this.trackEvent('level_end', {
+        level_id: run.stageId,
+        target_height: run.targetHeight,
+        result: levelResult,
+        stars: this.lastClearedStars,
+        score: this.score,
+        height: this.stack.length,
+        duration_s: duration,
+        revived: this.revivedThisRun ? 1 : 0,
+      });
+    }
+    this.analyticsRun = null;
+  }
+
+  private reportAnalyticsGameOver(): void {
+    const run = this.analyticsRun;
+    if (!run) return;
+    this.trackEvent('game_over', {
+      run_id: run.id,
+      mode: run.mode,
+      stage_id: run.stageId,
+      target_height: run.targetHeight,
+      score: this.score,
+      height: this.stack.length,
+      revived: this.revivedThisRun ? 1 : 0,
+    });
+    if (this.challengeTarget && !this.activeModeName.startsWith('今日订单')) {
+      this.trackEvent('challenge_result', {
+        mode: run.mode,
+        outcome: this.getChallengeOutcome() ?? 'none',
+        my_height: this.stack.length,
+        target_height: this.challengeTarget.height,
+        my_score: this.score,
+        target_score: this.challengeTarget.score,
+      });
+    }
+  }
+
   public startClassicGame(): void {
     this.ensureDailyBoosterGift();
     this.activeConfig = { ...DEFAULT_PHYSICS };
-    this.activeModeName = '经典无尽';
+    this.activeModeName = '无尽冲分';
     this.activeChallengeCode = 'CLASSIC';
     this.activeStage = null;
     this.activeRecipeId = null;
@@ -2065,16 +2421,19 @@ export class GameCore {
     this.isWeeklyRun = false;
     this.challengeTarget = null;
     this.resetRunState();
+    this.setRunSeed(`classic|${Date.now()}|${Math.random()}`);
     this.state = 'PLAYING';
     this.platform.noteRunStarted();
+    this.beginAnalyticsRun('classic');
     const brought = Object.values(this.runBoosters).reduce((a, b) => a + b, 0);
     if (brought > 0) {
-      this.showToast(`已从补给站带入 ${brought} 件道具（每样限 1 个）`, 2.2);
+      this.showToast(`已从补给站带入 ${brought} 件道具（每样最多 2 个）`, 2.2);
     }
   }
 
   public startStage(stage: StageDefinition): void {
     this.ensureDailyBoosterGift();
+    this.stageGuideBanner = null;
     const prog = this.stageProgress[stage.id];
     if (!prog?.unlocked) {
       this.platform.playSound('wobble');
@@ -2091,14 +2450,93 @@ export class GameCore {
     this.isWeeklyRun = false;
     this.challengeTarget = null;
     this.resetRunState();
+    this.setRunSeed(`stage|${stage.id}|${Date.now()}`);
     this.state = 'PLAYING';
     this.platform.noteRunStarted();
+    this.beginAnalyticsRun('stage', { stage_id: stage.id, target_height: stage.targetHeight });
     if (stage.id === 1) {
       this.stageGuideBanner = {
         title: '新手试营业 · 目标 6 层',
         detail: '观察上方披萨摆动，对准白色光圈轻触屏幕即可投放！',
         accent: '#6EE7B7',
         timer: 3.0,
+      };
+    } else if (stage.id === 6) {
+      this.stageGuideBanner = {
+        title: '街角微风夜 · 第一次遇风',
+        detail: '风向标会左右摆动，投掷前先看风向，提前往反方向留落点。',
+        accent: '#38BDF8',
+        timer: 4.2,
+      };
+    } else if (stage.id === 11) {
+      this.stageGuideBanner = {
+        title: '夜市初开张 · 移动餐盘',
+        detail: '餐盘会缓慢左右移动，看准餐盘回摆的节奏再松手。',
+        accent: '#F59E0B',
+        timer: 4.2,
+      };
+    } else if (stage.id === 16) {
+      this.stageGuideBanner = {
+        title: '巷尾大排档 · 风与餐盘',
+        detail: '风向和移动餐盘同时出现，先稳落点，再追连击。',
+        accent: '#F472B6',
+        timer: 4.4,
+      };
+    } else if (stage.id === 21) {
+      this.stageGuideBanner = {
+        title: '屋顶晚风宴 · 中强风',
+        detail: '风比第一篇章更持久，先看风向，再决定出手。',
+        accent: '#38BDF8',
+        timer: 4.2,
+      };
+    } else if (stage.id === 26) {
+      this.stageGuideBanner = {
+        title: '摩天轮包厢 · 风与餐盘',
+        detail: '风和餐盘同时出现，先稳落点，再追连击。',
+        accent: '#A78BFA',
+        timer: 4.4,
+      };
+    } else if (stage.id === 31) {
+      this.stageGuideBanner = {
+        title: '炽热石窑炉 · 高重力',
+        detail: '披萨下落更快、塔身更沉，提前量要更小。',
+        accent: '#FB923C',
+        timer: 4.2,
+      };
+    } else if (stage.id === 36) {
+      this.stageGuideBanner = {
+        title: '岩浆快节奏 · 重力+快摆',
+        detail: '又重又快，别贪连击，先保目标层。',
+        accent: '#F87171',
+        timer: 4.2,
+      };
+    } else if (stage.id === 41) {
+      this.stageGuideBanner = {
+        title: '黄油滑板夜 · 低摩擦',
+        detail: '落点会滑，宁可保守，也别追极限边。',
+        accent: '#7DD3FC',
+        timer: 4.2,
+      };
+    } else if (stage.id === 46) {
+      this.stageGuideBanner = {
+        title: '雪夜滑冰台 · 冰面+风',
+        detail: '冰面加风，先看盘再出手，别急。',
+        accent: '#67E8F9',
+        timer: 4.2,
+      };
+    } else if (stage.id === 51) {
+      this.stageGuideBanner = {
+        title: '星厨入门试 · 全要素',
+        detail: '风、盘、快摆同时出现，先活下来再追星。',
+        accent: '#FDE047',
+        timer: 4.4,
+      };
+    } else if (stage.id === 56) {
+      this.stageGuideBanner = {
+        title: '极限微操局 · 全要素强化',
+        detail: '所有机制拉满，稳住每一投，别抢。',
+        accent: '#F472B6',
+        timer: 4.4,
       };
     } else {
       this.showToast(`订单目标：堆叠 ${stage.targetHeight} 层！`, 2.0);
@@ -2108,7 +2546,7 @@ export class GameCore {
   /**
    * 晒成绩卡时携带的模式码：
    * - 主厨闯关 → STAGE-<id>：好友打开后进入无尽关卡，成绩计入经典榜；
-   * - 经典无尽 → CLASSIC：好友打开后同样进入无尽关卡，成绩计入经典榜；
+   * - 无尽冲分 → CLASSIC：好友打开后同样进入无尽关卡，成绩计入经典榜；
    * - 趣味工坊 → 当前 PZ- 挑战码：好友打开后进入同参数趣味挑战，成绩计入趣味榜。
    */
   public getShareCardCode(): string {
@@ -2125,12 +2563,14 @@ export class GameCore {
    */
   public applyChallengeCode(
     raw: string,
-    target?: { height: number; score: number },
+    target?: { height: number; score: number; alias?: string; targetHeight?: number },
   ): boolean {
     const upper = raw.trim().toUpperCase();
     const targetHeight = target && target.height > 0 ? Math.floor(target.height) : 0;
     const targetScore = target && target.score > 0 ? Math.floor(target.score) : 0;
+    const targetAlias = String(target?.alias || '').replace(/[^0-9A-Za-z]/g, '').toUpperCase().slice(0, 4);
     const hasTarget = targetHeight > 0 || targetScore > 0;
+    this.trackEvent('share_open', { code: upper.slice(0, 24), has_target: hasTarget ? 1 : 0 });
 
     // 无尽 / 闯关结算分享：好友不再被带进“好友挑战”，直接开一局无尽，
     // 结算后按 CLASSIC 分类进入经典榜，和分享者在无尽榜的名次对比。
@@ -2152,6 +2592,8 @@ export class GameCore {
       } else {
         this.showToast('好友邀你来无尽关卡挑战！', 2.6);
       }
+      this.challengeOpponentAlias = targetAlias;
+      this.challengeOriginalTarget = target?.targetHeight ?? targetHeight;
       return true;
     }
 
@@ -2166,6 +2608,8 @@ export class GameCore {
     this.challengeTarget = hasTarget
       ? { height: targetHeight, score: targetScore }
       : null;
+    this.challengeOpponentAlias = targetAlias;
+    this.challengeOriginalTarget = target?.targetHeight ?? targetHeight;
     this.showToast(
       this.challengeTarget
         ? `好友挑战「${modeName}」：目标 ${this.challengeTarget.height} 层 / ${this.challengeTarget.score} 分`
@@ -2173,6 +2617,21 @@ export class GameCore {
       3.2,
     );
     return true;
+  }
+
+  /** 好友挑战胜负：先比层数，层数相同再比分数。 */
+  public getChallengeOutcome(): 'win' | 'lose' | 'tie' | null {
+    const target = this.challengeTarget;
+    if (!target) return null;
+    if (target.height > 0) {
+      if (this.stack.length > target.height) return 'win';
+      if (this.stack.length < target.height) return 'lose';
+    }
+    if (target.score > 0) {
+      if (this.score > target.score) return 'win';
+      if (this.score < target.score) return 'lose';
+    }
+    return 'tie';
   }
 
   public startChallengeGame(
@@ -2190,11 +2649,17 @@ export class GameCore {
     this.isWeeklyRun = false;
     this.isTestingLabChallenge = fromLab;
     this.resetRunState();
+    this.setRunSeed(`challenge|v1|${code}`);
     this.state = 'PLAYING';
     this.platform.noteRunStarted();
+    this.beginAnalyticsRun(fromLab ? 'lab' : 'challenge', { code });
   }
 
   public restartCurrentGame(): void {
+    if (this.analyticsRun) this.endAnalyticsRun('game_over');
+    const keepTarget = this.challengeTarget;
+    const keepOpponent = this.challengeOpponentAlias;
+    const keepOriginalTarget = this.challengeOriginalTarget;
     this.ensureDailyBoosterGift();
     if (this.isLabDailyRun) {
       this.ensureLabDailyDate();
@@ -2208,8 +2673,17 @@ export class GameCore {
       this.platform.saveData(STORAGE_WEEKLY_KEY, JSON.stringify(this.weeklyState));
     }
     this.resetRunState();
+    this.challengeTarget = keepTarget;
+    this.challengeOpponentAlias = keepOpponent;
+    this.challengeOriginalTarget = keepOriginalTarget;
+    if (this.runSeedKey) {
+      this.resetSeededRng();
+    } else {
+      this.setRunSeed(`retry|${Date.now()}|${Math.random()}`);
+    }
     this.state = 'PLAYING';
     this.platform.noteRunStarted();
+    this.beginAnalyticsRun(this.getCurrentAnalyticsMode());
   }
 
   /**
@@ -2248,9 +2722,10 @@ export class GameCore {
    * 和残留相机位置画在标题界面上（餐盘/披萨叠住"开始叠披萨"按钮）。
    */
   public returnToTitle(): void {
+    this.endAnalyticsRun(this.state === 'GAME_OVER' ? 'game_over' : 'quit');
     this.activeStage = null;
     this.activeConfig = { ...DEFAULT_PHYSICS };
-    this.activeModeName = '经典模式';
+    this.activeModeName = '无尽冲分';
     this.activeChallengeCode = 'CLASSIC';
     this.activeRecipeId = null;
     this.isLabDailyRun = false;
@@ -2266,6 +2741,33 @@ export class GameCore {
   public openStageSelect(): void {
     this.previousState = this.state;
     this.state = 'STAGE_SELECT';
+  }
+
+  /** 活动中心：把每日订单、今日怪物理、本周主题、签到放在同一页，作为回访钩子。 */
+  public openEvents(): void {
+    this.eventsReturnState = this.state;
+    this.ensureDailyStateDate();
+    this.ensureLabDailyDate();
+    this.ensureWeeklyStateWeek();
+    this.ensureSigninDate();
+    this.state = 'EVENTS';
+    this.trackEvent('events_open', {
+      daily_claimed: this.dailyState.claimed ? 1 : 0,
+      signin_claimed: this.signinState.claimedToday ? 1 : 0,
+      weekly_plays: this.weeklyState.plays,
+      lab_plays: this.labDaily.plays,
+    });
+  }
+
+  public closeEvents(): void {
+    this.state = this.eventsReturnState === 'LAB' ? 'LAB' : 'TITLE';
+  }
+
+  /** 主厨闯关默认继续的关卡：优先第一个已解锁但未通关的关卡，否则最后已解锁关卡。 */
+  public getContinueStage(): StageDefinition {
+    const unlocked = CAMPAIGN_STAGES.filter((stage) => this.stageProgress[stage.id]?.unlocked);
+    const next = unlocked.find((stage) => (this.stageProgress[stage.id]?.stars ?? 0) === 0);
+    return next ?? unlocked[unlocked.length - 1] ?? CAMPAIGN_STAGES[0];
   }
 
   public openCatalog(): void {
@@ -2284,6 +2786,10 @@ export class GameCore {
 
   public setLabViewMode(viewMode: 'CASUAL' | 'ADVANCED'): void {
     this.labViewMode = viewMode;
+  }
+
+  public setLabTab(tab: 'RECIPES' | 'CODES'): void {
+    this.labTab = tab;
   }
 
   public startRecipeCard(card: RecipeCard): void {
@@ -2313,10 +2819,61 @@ export class GameCore {
     this.hotLabLoading = false;
   }
 
+  /** 已到发布周的官方配方；未来周的内容已随包内置，但到周前不进入每日/热门池。 */
+  public getActiveOfficialRecipes(weekKeyOverride?: string): OfficialChallengeRecipe[] {
+    const weekKey = weekKeyOverride ?? this.getWeekKey();
+    return this.officialChallengeRecipes.filter((r) => !r.week || r.week <= weekKey);
+  }
+
+  /** 本周真正新增的官方码（week 字段等于当前周），最多 3 条；不拿旧码冒充新码。 */
+  public getWeeklyOfficialCodes(weekKeyOverride?: string): string[] {
+    const weekKey = weekKeyOverride ?? this.getWeekKey();
+    return this.getActiveOfficialRecipes(weekKey)
+      .filter((r) => r.week === weekKey)
+      .slice(0, 3)
+      .map((r) => r.code);
+  }
+
+  public getOfficialHotEntries(): LabHotEntry[] {
+    const featured = new Set(this.getWeeklyOfficialCodes());
+    const entries = this.getActiveOfficialRecipes().map((recipe) => ({
+      code: recipe.code,
+      name: recipe.name,
+      alias: '官方厨房',
+      likes: 0,
+      plays: 0,
+      likedByMe: false,
+      official: true,
+      weekFeatured: featured.has(recipe.code),
+      desc: recipe.desc,
+      ruleTag: recipe.ruleTag,
+      targetHeight: recipe.targetHeight,
+    }));
+    // 本周真正新增的 3 条置顶，避免被基础池淹没
+    return [...entries.filter((e) => e.weekFeatured), ...entries.filter((e) => !e.weekFeatured)];
+  }
+
   public getHotLabDisplayEntries(): LabHotEntry[] {
-    if (!this.hotLabResult) return [];
-    if (this.hotLabResult.status === 'ok') return this.hotLabResult.entries;
-    return this.hotLabResult.localEntries ?? [];
+    const official = this.getOfficialHotEntries();
+    if (!this.hotLabResult) return official;
+    const officialCodes = new Set(official.map((e) => e.code));
+    const featured = new Set(this.getWeeklyOfficialCodes());
+    const markFeatured = (entry: LabHotEntry): LabHotEntry =>
+      entry.official ? { ...entry, weekFeatured: featured.has(entry.code) } : entry;
+    if (this.hotLabResult.status === 'ok' && this.hotLabResult.entries.length > 0) {
+      // 固定前 4 条本地官方；云端未 seed 的官方码用本地补全，避免只显示 4 条。
+      const pinned = official.slice(0, 4);
+      const pinnedCodes = new Set(pinned.map((e) => e.code));
+      const cloud = this.hotLabResult.entries.filter((e) => !pinnedCodes.has(e.code));
+      const cloudCodes = new Set(cloud.map((e) => e.code));
+      const localOfficialMissing = official
+        .slice(4)
+        .filter((e) => !cloudCodes.has(e.code));
+      return [...pinned, ...localOfficialMissing, ...cloud].map(markFeatured);
+    }
+    // 云端未开通/失败时：本地发布码在前，官方 20 条补在后面，保证列表不空也不丢本地记录
+    const locals = (this.hotLabResult.localEntries ?? []).filter((e) => !officialCodes.has(e.code));
+    return [...locals, ...official].map(markFeatured);
   }
 
   public isLabCodeLiked(code: string): boolean {
@@ -2334,6 +2891,10 @@ export class GameCore {
       code,
       name,
       alias: this.playerAlias,
+      desc: this.remixOfCode ? `改编自 ${this.remixSourceName}`.slice(0, 48) : '',
+      ruleTag: this.remixOfCode ? '改编' : '自制',
+      remixOf: this.remixOfCode ?? '',
+      targetHeight: 0,
     });
     if (res.ok) {
       this.showToast(res.message || `已发布到热门：${code}`, 2.6);
@@ -2366,12 +2927,37 @@ export class GameCore {
     }
   }
 
+  /** 从热门码进入独家配方；发布时带上 remixOf，形成改编链。 */
+  public remixHotLabEntry(entry: LabHotEntry): boolean {
+    const decoded = this.decodeChallengeCode(entry.code);
+    if (!decoded) {
+      this.showToast('挑战码无效，无法改编');
+      return false;
+    }
+    this.customConfig = this.clampConfig(decoded);
+    this.remixOfCode = entry.code;
+    this.remixSourceName = entry.name;
+    this.labTab = 'CODES';
+    this.saveCustomConfig();
+    this.openLab('ADVANCED');
+    this.showToast(`已载入「${entry.name}」，改一个参数后发布`, 3.0);
+    return true;
+  }
+
   public playHotLabEntry(entry: LabHotEntry): boolean {
+
     const ok = this.applyChallengeCode(entry.code);
     if (!ok) return false;
     this.activeModeName = entry.name || this.activeModeName;
     entry.plays += 1;
-    void this.platform.cloudLabPlay(entry.code);
+    if (entry.official) {
+      this.trackEvent('official_code_play', {
+        code: entry.code,
+        name: entry.name,
+        target_height: entry.targetHeight ?? 0,
+      });
+    }
+    if (!entry.official) void this.platform.cloudLabPlay(entry.code);
     return true;
   }
 
@@ -2387,19 +2973,24 @@ export class GameCore {
       hash ^= dateKey.charCodeAt(i);
       hash = Math.imul(hash, 16777619);
     }
-    const idx = (hash >>> 0) % this.recipeCards.length;
-    const recipe = this.recipeCards[idx];
+    const activeOfficial = this.getActiveOfficialRecipes();
+    const pool: RecipeCard[] = activeOfficial.length > 0
+      ? activeOfficial
+      : this.recipeCards;
+    const idx = (hash >>> 0) % pool.length;
+    const recipe = pool[idx];
+    const official = activeOfficial.find((r) => r.id === recipe.id);
     return {
       dateKey,
       recipe,
-      code: this.encodeChallengeCode(recipe.config),
+      code: official?.code ?? this.encodeChallengeCode(recipe.config),
     };
   }
 
   public startTodayLabRecipe(): void {
     this.ensureDailyBoosterGift();
     this.ensureLabDailyDate();
-    const { recipe, code } = this.getTodayLabRecipe();
+    const { dateKey, recipe, code } = this.getTodayLabRecipe();
     this.labDaily.plays += 1;
     this.platform.saveData(STORAGE_LAB_DAILY_KEY, JSON.stringify(this.labDaily));
 
@@ -2412,8 +3003,10 @@ export class GameCore {
     this.isWeeklyRun = false;
     this.isLabDailyRun = true;
     this.resetRunState();
+    this.setRunSeed(`lab_daily|v1|${dateKey}|${code}`);
     this.state = 'PLAYING';
     this.platform.noteRunStarted();
+    this.beginAnalyticsRun('lab_daily', { recipe: recipe.id });
   }
 
   public openLeaderboard(tab?: LeaderboardTab): void {
@@ -2421,11 +3014,13 @@ export class GameCore {
     // 未显式指定时按当前对局模式选默认页
     this.leaderboardTab = tab ?? this.getDefaultLeaderboardTab();
     this.state = 'LEADERBOARD';
+    this.trackEvent('leaderboard_open', { tab: this.leaderboardTab });
     void this.refreshCloudRank(this.leaderboardTab);
   }
 
   public selectLeaderboardTab(tab: LeaderboardTab): void {
     this.leaderboardTab = tab;
+    this.trackEvent('leaderboard_tab', { tab });
     void this.refreshCloudRank(tab);
   }
 
@@ -2438,6 +3033,7 @@ export class GameCore {
   }
 
   public openScoreCard(): void {
+    if (this.analyticsRun) this.endAnalyticsRun('game_over');
     this.scoreCardReturnState = this.state === 'ROUND_SUMMARY' ? 'ROUND_SUMMARY' : 'GAME_OVER';
     this.state = 'SCORE_CARD';
   }
@@ -2552,6 +3148,14 @@ export class GameCore {
     );
   }
 
+  /** 卡片一打开就落盘 seen：即使玩家看完前被杀进程，也不会下次重复弹出。 */
+  private markChapterStorySeen(index: number): void {
+    const safeIdx = Math.max(0, Math.min(CHAPTER_STORIES.length - 1, Math.floor(index)));
+    if (this.seenChapterStories.includes(safeIdx)) return;
+    this.seenChapterStories = [...this.seenChapterStories, safeIdx].sort((a, b) => a - b);
+    this.saveSeenChapterStories();
+  }
+
   public openChapterStory(index: number): void {
     const safeIdx = Math.max(0, Math.min(CHAPTER_STORIES.length - 1, Math.floor(index)));
     const fromList =
@@ -2565,6 +3169,7 @@ export class GameCore {
     const targetDur = fromList ? this.storyListOpeningDuration : this.storyCardAnimDuration;
     this.storyCardAnimTimer = this.reducedMotion ? targetDur : 0;
     this.state = 'CHAPTER_STORY';
+    this.markChapterStorySeen(safeIdx);
   }
 
   public getChapterStoryEntrance(): {
@@ -2693,10 +3298,7 @@ export class GameCore {
 
   public closeChapterStory(): void {
     const idx = this.pendingChapterStory ?? this.chapterStoryView.index;
-    if (idx >= 0 && idx < CHAPTER_STORIES.length && !this.seenChapterStories.includes(idx)) {
-      this.seenChapterStories = [...this.seenChapterStories, idx].sort((a, b) => a - b);
-      this.saveSeenChapterStories();
-    }
+    this.markChapterStorySeen(idx);
     this.pendingChapterStory = null;
     if (this.previousState === 'STAGE_SELECT') {
       this.chapterStoryView = { mode: 'list', index: 0 };
@@ -2736,8 +3338,10 @@ export class GameCore {
     this.resetRunState();
     // resetRunState 会清空挑战目标，每日挑战目标需在之后重新设置
     this.challengeTarget = { height: info.targetHeight, score: 0 };
+    this.setRunSeed(`daily|v1|${info.dateKey}|${info.code}`);
     this.state = 'PLAYING';
     this.platform.noteRunStarted();
+    this.beginAnalyticsRun('daily', { target_height: info.targetHeight });
   }
 
   public claimDailyChallengeReward(): BoosterType | null {
@@ -2759,6 +3363,10 @@ export class GameCore {
       lastCompletedDate: today,
     };
     this.platform.saveData(STORAGE_DAILY_STATE_KEY, JSON.stringify(this.dailyState));
+    this.trackEvent('daily_order_claim', {
+      item: chosen,
+      streak: this.dailyState.streakDays,
+    });
     return chosen;
   }
 
@@ -2849,7 +3457,7 @@ export class GameCore {
       this.showToast(
         this.boosters[type] <= 0
           ? '补给站暂无该道具，请在主界面「补给」看广告获取'
-          : '本局该道具已用完（每局每样限用 1 个）',
+          : '本局该道具已用完（每样最多带入 2 个）',
       );
       return;
     }
@@ -2914,6 +3522,10 @@ export class GameCore {
     }
 
     this.revivedThisRun = true;
+    this.trackEvent('revive_success', {
+      mode: this.getCurrentAnalyticsMode(),
+      stage_id: this.activeStage?.id ?? 0,
+    });
     if (this.lastRecordedEntryId) {
       this.leaderboard = this.leaderboard.filter((e) => e.id !== this.lastRecordedEntryId);
       this.lastRecordedEntryId = null;
@@ -3002,6 +3614,8 @@ export class GameCore {
   public resetRunState(): void {
     // 每局统一清空上一局的好友挑战目标，避免串到工坊/闯关等非挑战模式
     this.challengeTarget = null;
+    this.challengeOpponentAlias = '';
+    this.challengeOriginalTarget = 0;
     this.score = 0;
     this.combo = 0;
     this.maxCombo = 0;
@@ -3018,13 +3632,14 @@ export class GameCore {
     this.glazeBoostRemaining = 0;
     this.boosterGlazeRing = null;
     this.magnetDropsRemaining = 0;
+    // 非闯关模式允许带入道具作为消耗口；每样最多 2 个，不因“同码公平”禁用。
     this.runBoosters = this.activeStage
       ? { shield: 0, honey: 0, glaze: 0, magnet: 0 }
       : {
-          shield: this.boosters.shield > 0 ? 1 : 0,
-          honey: this.boosters.honey > 0 ? 1 : 0,
-          glaze: this.boosters.glaze > 0 ? 1 : 0,
-          magnet: this.boosters.magnet > 0 ? 1 : 0,
+          shield: Math.min(2, this.boosters.shield),
+          honey: Math.min(2, this.boosters.honey),
+          glaze: Math.min(2, this.boosters.glaze),
+          magnet: Math.min(2, this.boosters.magnet),
         };
     this.revivedThisRun = false;
     this.stabilizeTimer = 0;
@@ -3064,6 +3679,24 @@ export class GameCore {
     this.stage1IdleTimer = 0;
     this.stageGuideBanner = null;
     this.stage1ShownTips.clear();
+  }
+
+  /** 设置本局种子；挑战/每日/每周由码/日期/周次派生，同输入同序列。 */
+  private setRunSeed(key: string): void {
+    this.runSeedKey = key;
+    this.runSeed = hashSeed(key) || 1;
+    this.resetSeededRng();
+  }
+
+  /** 保留 seed 但把 PRNG 与三个相位复位；重开同一挑战时序列可复现。 */
+  private resetSeededRng(): void {
+    // 口味/特殊披萨与糖霜环使用独立流，避免一次糖霜环消耗 RNG 后把后续披萨序列整体错位。
+    this.flavorRng = mulberry32(this.runSeed);
+    this.glazeRng = mulberry32(this.runSeed ^ 0x9e3779b9);
+    const phaseRng = mulberry32(this.runSeed ^ 0x85ebca6b);
+    this.swingPhase = phaseRng() * Math.PI * 2;
+    this.windPhaseOffset = phaseRng() * Math.PI * 2;
+    this.platterPhase = phaseRng() * Math.PI * 2;
   }
 
   public triggerDrop(): void {
@@ -3346,7 +3979,7 @@ export class GameCore {
       : endless?.platterMoveSpeed ?? (platterMoveAmp > 0 ? 1.55 + platterMoveAmp * 0.025 : 0);
 
     if (windMax > 0) {
-      const wave = Math.sin((this.elapsedTime * Math.PI * 2) / windPeriod);
+      const wave = Math.sin(this.windPhaseOffset + (this.elapsedTime * Math.PI * 2) / windPeriod);
       this.currentWind = wave * windMax;
       const sign = Math.abs(this.currentWind) > 25 ? (this.currentWind > 0 ? 1 : -1) : 0;
       if (sign !== 0 && sign !== this.lastWindDirSign) {
@@ -3390,7 +4023,7 @@ export class GameCore {
     const midY = Math.max(SWING_SCREEN_Y + 76, Math.min(topScreenY - 70, SWING_SCREEN_Y + 128 + yOffset));
     const topOffset = topIndex > 0 ? this.stack[topIndex - 1].localOffset : 0;
     const baseX = WORLD_CENTER_X + this.platterOffsetX + topOffset * 0.5;
-    const clampedX = Math.max(85, Math.min(LOGICAL_WIDTH - 85, baseX + (Math.random() - 0.5) * 42));
+    const clampedX = Math.max(85, Math.min(LOGICAL_WIDTH - 85, baseX + (this.glazeRng() - 0.5) * 42));
     return {
       active: true,
       x: clampedX,
@@ -3426,7 +4059,7 @@ export class GameCore {
     this.dropsSinceGlaze += 1;
     // 至少间隔 3 块以上才可能出现糖霜环，避免连续多次触发
     if (this.dropsSinceGlaze < 4) return;
-    if (Math.random() < 0.34 || this.dropsSinceGlaze >= 7) {
+    if (this.glazeRng() < 0.34 || this.dropsSinceGlaze >= 7) {
       this.dropsSinceGlaze = 0;
       this.spawnActiveGlazeRing(3.8);
       this.triggerStage1Tip(
@@ -4074,7 +4707,7 @@ export class GameCore {
         const pendingUnlock = PIZZA_FLAVORS.map((f, idx) => ({ f, idx })).filter(
           ({ f, idx }) => idx !== ANCHOR_FLAVOR_INDEX && f.unlockStage <= stageId && !this.unlockedFlavors[idx],
         );
-        if (pendingUnlock.length > 0 && (this.stack.length === 1 || Math.random() < 0.72)) {
+        if (pendingUnlock.length > 0 && (this.stack.length === 1 || this.flavorRng() < 0.72)) {
           pendingUnlock.sort((a, b) => b.f.unlockStage - a.f.unlockStage);
           return pendingUnlock[0].idx;
         }
@@ -4090,16 +4723,16 @@ export class GameCore {
       if (
         specialPool.length > 0 &&
         this.stack.length >= 2 &&
-        Math.random() < this.activeStage.specialRatio
+        this.flavorRng() < this.activeStage.specialRatio
       ) {
-        return specialPool[Math.floor(Math.random() * specialPool.length)];
+        return specialPool[Math.floor(this.flavorRng() * specialPool.length)];
       }
 
       const basePool = [0, 1, 2, 3, 4].filter(
         (idx) => PIZZA_FLAVORS[idx].unlockStage <= stageId,
       );
       if (basePool.length > 0) {
-        return basePool[(this.stack.length + Math.floor(Math.random() * basePool.length)) % basePool.length];
+        return basePool[(this.stack.length + Math.floor(this.flavorRng() * basePool.length)) % basePool.length];
       }
       return 0;
     }
@@ -4107,16 +4740,16 @@ export class GameCore {
     if (this.combo >= 3) {
       return 5;
     }
-    if (this.stack.length >= 2 && Math.random() < 0.32) {
+    if (this.stack.length >= 2 && this.flavorRng() < 0.32) {
       const pool = [6, 7, 8];
       if (this.stack.length >= 4) pool.push(10);
       if (this.stack.length >= 7) pool.push(11);
       if (this.stack.length >= 10) pool.push(12);
       if (this.stack.length >= 13) pool.push(13);
       if (this.stack.length >= 16) pool.push(14);
-      return pool[Math.floor(Math.random() * pool.length)];
+      return pool[Math.floor(this.flavorRng() * pool.length)];
     }
-    return (this.stack.length + Math.floor(Math.random() * 2)) % 5;
+    return (this.stack.length + Math.floor(this.flavorRng() * 2)) % 5;
   }
 
   private completeStageClear(stage: StageDefinition): void {
@@ -4164,10 +4797,12 @@ export class GameCore {
       this.storyCardAnimTimer = this.reducedMotion ? this.storyCardAnimDuration : 0;
       this.previousState = 'ROUND_SUMMARY';
       this.state = 'CHAPTER_STORY';
+      this.markChapterStorySeen(chapterIndex);
     } else {
       this.pendingChapterStory = null;
       this.state = 'ROUND_SUMMARY';
     }
+    this.endAnalyticsRun('stage_clear', { stars: this.lastClearedStars, stage_id: stage.id });
   }
 
   private triggerTowerCollapse(dir: number): void {
@@ -4537,7 +5172,8 @@ export class GameCore {
       })
       .then((res) => {
         if (res.ok) {
-          if (category === 'WEEKLY') this.weeklyRankCache = null;
+          // 成绩变化后清掉对应分类缓存，确保下一次开榜看到新成绩
+          delete this.cloudRankCache[category];
           if (this.state === 'LEADERBOARD' && this.leaderboardTab === category) {
             void this.refreshCloudRank(category, true);
           }
@@ -4545,54 +5181,43 @@ export class GameCore {
       });
   }
 
-  /** 拉取指定分类云端 Top 与我的排名；周榜按 weekKey 缓存 60 秒；失败时给出明确状态，不伪造数据。 */
+  /** 拉取指定分类云端 Top 与我的排名；四个分类统一 60 秒缓存，失败时给出明确状态，不伪造数据。 */
   public async refreshCloudRank(
     category: LeaderboardTab = this.leaderboardTab,
     force = false,
   ): Promise<void> {
+    let weekKey: string | undefined;
     if (category === 'WEEKLY') {
       this.ensureWeeklyStateWeek();
-      const wk = this.getWeekKey();
-      if (
-        !force &&
-        this.weeklyRankCache &&
-        this.weeklyRankCache.weekKey === wk &&
-        this.weeklyRankCache.result.status === 'ok' &&
-        this.platform.now() - this.weeklyRankCache.fetchedAt < 60_000
-      ) {
-        this.cloudRanks.WEEKLY = this.weeklyRankCache.result;
-        return;
-      }
-      if (this.cloudRankLoading.WEEKLY) return;
-      this.cloudRankLoading.WEEKLY = true;
-      try {
-        const res = await this.platform.cloudGetTop('WEEKLY', 20, wk);
-        this.cloudRanks.WEEKLY = res;
-        if (res.status === 'ok') {
-          this.weeklyRankCache = { weekKey: wk, fetchedAt: this.platform.now(), result: res };
-        }
-      } catch {
-        this.cloudRanks.WEEKLY = {
-          status: 'error',
-          category: 'WEEKLY',
-          weekKey: wk,
-          entries: [],
-          myRank: null,
-          myBest: 0,
-          total: 0,
-          message: '加载失败，请重试',
-        };
-      }
-      this.cloudRankLoading.WEEKLY = false;
+      weekKey = this.getWeekKey();
+    }
+
+    const cached = this.cloudRankCache[category];
+    if (
+      !force &&
+      cached &&
+      cached.result.status === 'ok' &&
+      this.platform.now() - cached.fetchedAt < CLOUD_RANK_CACHE_TTL_MS &&
+      (category !== 'WEEKLY' || cached.weekKey === weekKey)
+    ) {
+      this.cloudRanks[category] = cached.result;
       return;
     }
 
     if (this.cloudRankLoading[category]) return;
     this.cloudRankLoading[category] = true;
     try {
-      this.cloudRanks[category] = await this.platform.cloudGetTop(category, 20);
+      const res = await this.platform.cloudGetTop(category, 20, weekKey);
+      this.cloudRanks[category] = res;
+      if (res.status === 'ok') {
+        this.cloudRankCache[category] = {
+          fetchedAt: this.platform.now(),
+          weekKey,
+          result: res,
+        };
+      }
     } catch {
-      this.cloudRanks[category] = {
+      const errorResult: CloudRankResult = {
         status: 'error',
         category,
         entries: [],
@@ -4601,6 +5226,8 @@ export class GameCore {
         total: 0,
         message: '加载失败，请重试',
       };
+      if (weekKey) errorResult.weekKey = weekKey;
+      this.cloudRanks[category] = errorResult;
     }
     this.cloudRankLoading[category] = false;
   }
@@ -4630,12 +5257,13 @@ export class GameCore {
 
     if (this.isLabDailyRun && this.stack.length >= 5 && !this.labDailyTipShown) {
       this.labDailyTipShown = true;
-      this.showToast('想自己调一张配方？进高级调参', 3.5);
+      this.showToast('想自己调一张配方？进独家配方', 3.5);
     }
 
     if (this.score >= this.bestScore && this.score > 0) {
       this.platform.playSound('victory');
     }
+    this.reportAnalyticsGameOver();
   }
 
   public getFilteredLeaderboard(): LeaderboardEntry[] {

@@ -1,17 +1,24 @@
 /**
- * 云函数 pizzaRank —— 全服三榜（闯关 STAGE / 经典 CLASSIC / 趣味 CHALLENGE）
+ * 云函数 pizzaRank —— 全服榜单（闯关 STAGE / 经典 CLASSIC / 趣味 CHALLENGE / 本周 WEEKLY）
+ * 以及趣味工坊热门挑战码（labTop / labPublish / labLike / labPlay）。
  *
  * 动作：
- *   { action: 'submit', category, modeName, alias, score, height, maxCombo, accuracyPct }
- *   { action: 'top', category, limit }
+ *   { action: 'submit', category, weekKey?, modeName, alias, score, height, maxCombo, accuracyPct }
+ *   { action: 'top', category, weekKey?, limit }
+ *   { action: 'labTop', limit }
+ *   { action: 'labPublish', code, name, alias }
+ *   { action: 'labLike', code }
+ *   { action: 'labPlay', code }
+ *   { action: 'labSeedOfficial', seedKey }  // 一次性写入官方 20 条精选
  *
  * 身份：云函数上下文 OPENID，客户端只上报匿名代号与成绩，不读取头像昵称。
- * 安全：按 (OPENID, category) 每人每榜保留一条个人最好成绩；客户端分数由云函数做上限裁剪。
- * 闯关榜排序：最高通关关卡 → 总星数 → 该玩家最高单局分（不按单局分数直接压过关卡进度）。
+ * 安全：按 (OPENID, category[, weekKey]) 每人每榜保留一条个人最好成绩；客户端分数由云函数做上限裁剪。
+ * 周榜：weekKey 只允许当前周 ±1（中国时区），防止未来周污染；labPublish 每 openid 每日最多 5 条。
  * 上线策略：不迁移体验版数据，正式环境从空集合/新环境开始；旧记录（无 category/openid）不参与查询。
  */
 const crypto = require('crypto');
 const cloud = require('wx-server-sdk');
+const OFFICIAL_RECIPES = require('./official-recipes.json');
 
 cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV });
 const db = cloud.database();
@@ -27,6 +34,10 @@ const MAX_LAB_COUNT = 10000000;
 const PLAY_RATE_LIMIT_MS = 60 * 1000;
 const ALLOWED_CATEGORIES = new Set(['STAGE', 'CLASSIC', 'CHALLENGE', 'WEEKLY']);
 const WEEK_KEY_REGEX = /^\d{4}-W\d{2}$/;
+const CHINA_TZ_OFFSET_MS = 8 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const LAB_PUBLISH_DAILY_LIMIT = 5;
+const OFFICIAL_SEED_KEY = process.env.OFFICIAL_SEED_KEY || 'pizza-official-2026';
 
 let ensurePromise = null;
 let ensureLabPromise = null;
@@ -81,6 +92,37 @@ function cleanWeekKey(value) {
   return WEEK_KEY_REGEX.test(s) ? s : '';
 }
 
+/**
+ * 以中国时区（UTC+8）计算 ISO 周，避免云函数 UTC 与客户端本地周在跨日/跨周时错位。
+ * 客户端只允许提交当前周 ±1，防止用 2099-W01 之类的未来周污染榜单。
+ */
+function isoWeekKeyAt(ms) {
+  const d = new Date(Number(ms) + CHINA_TZ_OFFSET_MS);
+  const day = d.getUTCDay() || 7;
+  d.setUTCDate(d.getUTCDate() + 4 - day);
+  const isoYear = d.getUTCFullYear();
+  const yearStart = Date.UTC(isoYear, 0, 1);
+  const week = Math.ceil(((d.getTime() - yearStart) / DAY_MS + 1) / 7);
+  return `${isoYear}-W${String(week).padStart(2, '0')}`;
+}
+
+function isAllowedWeekKey(weekKey, now = Date.now()) {
+  return new Set([
+    isoWeekKeyAt(now - 7 * DAY_MS),
+    isoWeekKeyAt(now),
+    isoWeekKeyAt(now + 7 * DAY_MS),
+  ]).has(weekKey);
+}
+
+/** 中国时区当天 00:00 的 UTC 毫秒值，用于 labPublish 每日限额。 */
+function chinaDayStart(ms) {
+  const shifted = new Date(Number(ms) + CHINA_TZ_OFFSET_MS);
+  return (
+    Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate()) -
+    CHINA_TZ_OFFSET_MS
+  );
+}
+
 /** 闯关榜按 关卡→星数→分数 复合排名；其他榜按分数（WEEKLY 仅限指定 weekKey）。 */
 async function computeRank(col, category, doc, weekKey) {
   if (category === 'STAGE') {
@@ -117,7 +159,7 @@ function cleanModeName(value, category) {
   if (category === 'STAGE') return '主厨闯关';
   if (category === 'CHALLENGE') return '趣味挑战';
   if (category === 'WEEKLY') return '本周主题';
-  return '经典无尽';
+  return '无尽冲分';
 }
 
 function cleanChallengeCode(value) {
@@ -137,6 +179,22 @@ function cleanLabName(value) {
   return sanitized || '趣味配方';
 }
 
+function cleanLabDesc(value) {
+  return String(value || '')
+    .replace(/[\x00-\x1f<>'"`;\\]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 48);
+}
+
+function cleanRuleTag(value) {
+  return String(value || '')
+    .replace(/[\x00-\x1f<>'"`;\\]/g, '')
+    .replace(/\s+/g, '')
+    .trim()
+    .slice(0, 8);
+}
+
 function serializeLabEntry(item, openid) {
   const likesBy = Array.isArray(item && item.likesBy) ? item.likesBy : [];
   return {
@@ -146,32 +204,105 @@ function serializeLabEntry(item, openid) {
     likes: clampInt(item && item.likes, 0, MAX_LAB_COUNT),
     plays: clampInt(item && item.plays, 0, MAX_LAB_COUNT),
     likedByMe: Boolean(openid && likesBy.includes(openid)),
+    official: Boolean(item && item.official),
+    desc: cleanLabDesc(item && item.desc),
+    ruleTag: cleanRuleTag(item && item.ruleTag),
+    remixOf: cleanChallengeCode(item && item.remixOf),
+    targetHeight: clampInt(item && item.targetHeight, 0, 30),
     createdAt: Number(item && item.createdAt) || 0,
     updatedAt: Number(item && item.updatedAt) || 0,
   };
 }
 
+function isOfficialWeekActive(week, currentWeek) {
+  return !week || week <= currentWeek;
+}
+
+/** 只 seed 当前周及之前的官方内容；未来周的内容随包内置，到周由 timer 自动激活。 */
+async function seedOfficialActive(currentWeek) {
+  await ensureLabCollection();
+  const labCol = db.collection(LAB_COLLECTION);
+  const now = Date.now();
+  let count = 0;
+  for (const recipe of OFFICIAL_RECIPES) {
+    if (!isOfficialWeekActive(recipe.week, currentWeek)) continue;
+    const code = cleanChallengeCode(recipe.code);
+    if (!code) continue;
+    const existing = await labCol.where({ code }).limit(1).get();
+    const old = existing.data && existing.data[0];
+    const docData = {
+      code,
+      name: cleanLabName(recipe.name),
+      alias: '官方厨房',
+      openid: 'official',
+      likes: old ? clampInt(old.likes, 0, MAX_LAB_COUNT) : 0,
+      plays: old ? clampInt(old.plays, 0, MAX_LAB_COUNT) : 0,
+      likesBy: old && Array.isArray(old.likesBy) ? old.likesBy : [],
+      playLimits: old && old.playLimits && typeof old.playLimits === 'object' ? old.playLimits : {},
+      official: true,
+      desc: cleanLabDesc(recipe.desc),
+      ruleTag: cleanRuleTag(recipe.ruleTag),
+      remixOf: '',
+      targetHeight: clampInt(recipe.targetHeight, 0, 30),
+      week: String(recipe.week || ''),
+      createdAt: old ? Number(old.createdAt) || now : now,
+      updatedAt: now,
+    };
+    const docId = labDocId(code);
+    try {
+      await labCol.doc(docId).set({ data: docData });
+    } catch (err) {
+      console.warn('[pizzaRank] seedOfficialActive set fallback', String((err && err.message) || err || ''));
+      await labCol.add({ data: docData });
+    }
+    count += 1;
+  }
+  return count;
+}
+
 exports.main = async (event = {}) => {
   try {
+    // 定时触发器：每周一自动激活当前周官方内容，无需手动执行 seed
+    if (event.Type === 'Timer' || event.type === 'timer') {
+      const count = await seedOfficialActive(isoWeekKeyAt(Date.now()));
+      return { ok: true, count, source: 'timer', week: isoWeekKeyAt(Date.now()) };
+    }
+
     const wxCtx = cloud.getWXContext();
     const openid = wxCtx.OPENID;
     if (!openid) return { error: '无法识别玩家身份' };
 
     const action = String(event.action || '');
 
+    if (action === 'labSeedOfficial') {
+      if (String(event.seedKey || '') !== OFFICIAL_SEED_KEY) return { error: '无权操作' };
+      const count = await seedOfficialActive(isoWeekKeyAt(Date.now()));
+      return { ok: true, count, week: isoWeekKeyAt(Date.now()) };
+    }
+
     if (action === 'labTop') {
       await ensureLabCollection();
       const labCol = db.collection(LAB_COLLECTION);
       const limit = clampInt(event.limit == null ? 20 : event.limit, 1, 20);
-      const res = await labCol
-        .orderBy('likes', 'desc')
-        .orderBy('plays', 'desc')
-        .orderBy('updatedAt', 'desc')
-        .limit(limit)
-        .get();
-      const entries = (res.data || [])
+      const [officialRes, hotRes] = await Promise.all([
+        labCol.where({ official: true }).limit(20).get(),
+        labCol
+          .orderBy('likes', 'desc')
+          .orderBy('plays', 'desc')
+          .orderBy('updatedAt', 'desc')
+          .limit(Math.min(40, limit * 2))
+          .get(),
+      ]);
+      const seen = new Set();
+      const entries = [...(officialRes.data || []), ...(hotRes.data || [])]
+        .filter((item) => item && item.status !== 'hidden')
         .map((item) => serializeLabEntry(item, openid))
-        .filter((item) => Boolean(item.code));
+        .filter((item) => {
+          if (!item.code || seen.has(item.code)) return false;
+          seen.add(item.code);
+          return true;
+        })
+        .slice(0, limit + 20);
       return { ok: true, entries };
     }
 
@@ -188,6 +319,23 @@ exports.main = async (event = {}) => {
       const existing = await labCol.where({ code }).limit(1).get();
       const old = existing.data && existing.data[0];
 
+      // 新建挑战码才计入每日限额；更新已有码不占额度。
+      // 按 openid 拉取最近记录再在内存中按中国时区当天过滤，避免依赖复合索引。
+      if (!old) {
+        const mineRes = await labCol
+          .where({ openid })
+          .orderBy('createdAt', 'desc')
+          .limit(100)
+          .get();
+        const todayStart = chinaDayStart(now);
+        const todayCount = (mineRes.data || []).filter(
+          (item) => Number(item.createdAt) >= todayStart,
+        ).length;
+        if (todayCount >= LAB_PUBLISH_DAILY_LIMIT) {
+          return { error: `今日发布挑战码已达上限（${LAB_PUBLISH_DAILY_LIMIT} 条）` };
+        }
+      }
+
       const docData = {
         code,
         name: old ? cleanLabName(old.name) : name,
@@ -197,6 +345,11 @@ exports.main = async (event = {}) => {
         plays: old ? clampInt(old.plays, 0, MAX_LAB_COUNT) : 0,
         likesBy: old && Array.isArray(old.likesBy) ? old.likesBy : [],
         playLimits: old && old.playLimits && typeof old.playLimits === 'object' ? old.playLimits : {},
+        official: Boolean(old && old.official),
+        desc: cleanLabDesc(event.desc || (old && old.desc) || ''),
+        ruleTag: cleanRuleTag(event.ruleTag || (old && old.ruleTag) || ''),
+        remixOf: cleanChallengeCode(event.remixOf || (old && old.remixOf) || ''),
+        targetHeight: clampInt(event.targetHeight != null ? event.targetHeight : old && old.targetHeight, 0, 30),
         createdAt: old ? Number(old.createdAt) || now : now,
         updatedAt: now,
       };
@@ -228,6 +381,7 @@ exports.main = async (event = {}) => {
       const existing = await labCol.where({ code }).limit(1).get();
       const doc = existing.data && existing.data[0];
       if (!doc) return { error: '挑战码不存在' };
+      if (doc.status === 'hidden') return { error: '该配方已被隐藏' };
 
       const likesBy = Array.isArray(doc.likesBy) ? doc.likesBy : [];
       const currentLikes = clampInt(doc.likes, 0, MAX_LAB_COUNT);
@@ -256,6 +410,7 @@ exports.main = async (event = {}) => {
       const existing = await labCol.where({ code }).limit(1).get();
       const doc = existing.data && existing.data[0];
       if (!doc) return { ok: false, message: '挑战码不存在' };
+      if (doc.status === 'hidden') return { ok: false, message: '该配方已被隐藏' };
 
       const now = Date.now();
       const oldLimits = doc.playLimits && typeof doc.playLimits === 'object' ? doc.playLimits : {};
@@ -292,6 +447,9 @@ exports.main = async (event = {}) => {
       const weekKey = category === 'WEEKLY' ? cleanWeekKey(event.weekKey) : '';
       if (category === 'WEEKLY' && !weekKey) {
         return { error: '周期无效' };
+      }
+      if (category === 'WEEKLY' && !isAllowedWeekKey(weekKey)) {
+        return { error: '周期不在允许范围' };
       }
 
       const score = clampInt(event.score, 0, MAX_SCORE);
@@ -380,6 +538,9 @@ exports.main = async (event = {}) => {
       const weekKey = category === 'WEEKLY' ? cleanWeekKey(event.weekKey) : '';
       if (category === 'WEEKLY' && !weekKey) {
         return { error: '周期无效' };
+      }
+      if (category === 'WEEKLY' && !isAllowedWeekKey(weekKey)) {
+        return { error: '周期不在允许范围' };
       }
 
       const limit = clampInt(event.limit == null ? 20 : event.limit, 1, 50);

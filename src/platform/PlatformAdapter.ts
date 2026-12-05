@@ -21,7 +21,7 @@ import {
   SoundOptions,
 } from './AudioEngine';
 import { AdPlacement, AdResult, AdService, InterstitialScene, WebAdHandler } from './AdService';
-import { WX_GAME_CLUB_OPENLINK } from './wxConfig';
+import { ANALYTICS_DEBUG, WX_GAME_CLUB_OPENLINK } from './wxConfig';
 import {
   CloudLeaderboard,
   CloudRankCategory,
@@ -111,6 +111,13 @@ export interface ScoreCardData {
   isNewBest: boolean;
   bestScore: number;
   alias?: string;
+  /** 签到解锁的主厨称号；不传时回退到按高度/分数计算的段位称号。 */
+  title?: string;
+  /** 好友挑战结果，用于分享卡/战绩卡展示胜负。 */
+  challengeOutcome?: 'win' | 'lose' | 'tie';
+  challengeTargetHeight?: number;
+  challengeOpponent?: string;
+  titleColor?: string;
   stars?: number;
   chefNumber?: number;
   chefDays?: number;
@@ -131,6 +138,10 @@ export interface ChallengeLaunch {
   code: string;
   height: number;
   score: number;
+  /** 分享者 4 位匿名代号（by 参数），用于“我 vs A7K2”的胜负展示。 */
+  alias?: string;
+  /** 原挑战目标层数（t 参数），用于结果分享里保留原目标。 */
+  targetHeight?: number;
 }
 
 export interface IPlatformAdapter {
@@ -149,7 +160,13 @@ export interface IPlatformAdapter {
   loadData(key: string): string | null;
   copyToClipboard(text: string): Promise<boolean>;
   /** 分享挑战码（微信端走 shareAppMessage，Web 端降级为复制链接）。 */
-  shareChallenge(code: string, height?: number, score?: number): Promise<boolean>;
+  shareChallenge(
+    code: string,
+    height?: number,
+    score?: number,
+    alias?: string,
+    targetHeight?: number,
+  ): Promise<boolean>;
   /** 分享成绩卡（5:4 分享图 + 成绩标题，不带任何道具/复活奖励）。 */
   shareScoreCard(card: ScoreCardData): Promise<boolean>;
   /** 启动参数里的挑战码（好友点分享卡片进入时携带）。 */
@@ -169,7 +186,7 @@ export interface IPlatformAdapter {
   cloudSubmitScore(payload: CloudScorePayload): Promise<CloudSubmitResult>;
   cloudGetTop(category?: CloudRankCategory, limit?: number, weekKey?: string): Promise<CloudRankResult>;
   cloudLabTop(limit?: number): Promise<LabTopResult>;
-  cloudLabPublish(payload: { code: string; name: string; alias: string }): Promise<LabPublishResult>;
+  cloudLabPublish(payload: { code: string; name: string; alias: string; desc?: string; ruleTag?: string; remixOf?: string; targetHeight?: number }): Promise<LabPublishResult>;
   cloudLabLike(code: string): Promise<LabLikeResult>;
   cloudLabPlay(code: string): Promise<LabPlayResult>;
   readLocalLikedLabCodes(): Set<string>;
@@ -186,6 +203,8 @@ export interface IPlatformAdapter {
   showInterstitialAd(scene: InterstitialScene): Promise<void>;
   /** 每开始一局调用一次，用于新用户插屏保护与频控。 */
   noteRunStarted(): void;
+  /** 自定义事件埋点：微信端走 wx.reportEvent，Web/测试端至少保留本地日志。 */
+  reportEvent(eventId: string, data?: Record<string, string | number>): void;
   requestFrame(cb: (timestamp: number) => void): number;
   cancelFrame(id: number): void;
   now(): number;
@@ -683,13 +702,21 @@ export class PlatformAdapter implements IPlatformAdapter {
     }
   }
 
-  public async shareChallenge(code: string, height?: number, score?: number): Promise<boolean> {
+  public async shareChallenge(
+    code: string,
+    height?: number,
+    score?: number,
+    alias?: string,
+    targetHeight?: number,
+  ): Promise<boolean> {
     const target = height && height > 0 ? `我叠了 ${height} 层` : '同一套物理参数';
     const title = `我用 ${code} ${target}，你敢来比拼吗？`;
     const query = [
       `code=${encodeURIComponent(code)}`,
       height && height > 0 ? `h=${Math.max(0, Math.floor(height))}` : '',
       score && score > 0 ? `s=${Math.max(0, Math.floor(score))}` : '',
+      alias ? `by=${encodeURIComponent(alias.toUpperCase().slice(0, 4))}` : '',
+      targetHeight && targetHeight > 0 ? `t=${Math.max(0, Math.floor(targetHeight))}` : '',
     ]
       .filter(Boolean)
       .join('&');
@@ -719,12 +746,29 @@ export class PlatformAdapter implements IPlatformAdapter {
    * 无导出能力时降级为纯标题分享，不影响主流程。
    */
   public async shareScoreCard(card: ScoreCardData): Promise<boolean> {
-    const title = `我在《再来一块披萨》叠了 ${Math.max(0, Math.floor(card.height))} 层，拿下 ${Math.max(0, Math.floor(card.score))} 分！来挑战？`;
+    const opponent = (card.challengeOpponent || '').toUpperCase().slice(0, 4);
+    const targetPart =
+      card.challengeTargetHeight && card.challengeTargetHeight > 0
+        ? `的 ${card.challengeTargetHeight} 层`
+        : '';
+    const challengePrefix =
+      card.challengeOutcome === 'win'
+        ? `我赢了${opponent ? ` ${opponent} ` : '好友'}${targetPart}！`
+        : card.challengeOutcome === 'lose'
+          ? `惜败${opponent ? ` ${opponent} ` : '好友'}${targetPart}，再来一局！`
+          : card.challengeOutcome === 'tie'
+            ? `和${opponent ? ` ${opponent} ` : '好友'}${targetPart}打平！`
+            : '';
+    const title = `${challengePrefix}我在《再来一块披萨》叠了 ${Math.max(0, Math.floor(card.height))} 层，拿下 ${Math.max(0, Math.floor(card.score))} 分！来挑战？`;
     const query = [
       `from=score`,
       card.challengeCode ? `code=${encodeURIComponent(card.challengeCode)}` : '',
       `h=${Math.max(0, Math.floor(card.height))}`,
       `s=${Math.max(0, Math.floor(card.score))}`,
+      card.alias ? `by=${encodeURIComponent(String(card.alias).toUpperCase().slice(0, 4))}` : '',
+      card.challengeTargetHeight && card.challengeTargetHeight > 0
+        ? `t=${Math.max(0, Math.floor(card.challengeTargetHeight))}`
+        : '',
     ]
       .filter(Boolean)
       .join('&');
@@ -789,6 +833,7 @@ export class PlatformAdapter implements IPlatformAdapter {
           code: params.get('code') ?? undefined,
           h: params.get('h') ?? undefined,
           s: params.get('s') ?? undefined,
+          by: params.get('by') ?? undefined,
         });
       }
     } catch {
@@ -877,6 +922,10 @@ export class PlatformAdapter implements IPlatformAdapter {
     code: string;
     name: string;
     alias: string;
+    desc?: string;
+    ruleTag?: string;
+    remixOf?: string;
+    targetHeight?: number;
   }): Promise<LabPublishResult> {
     return this.cloud.labPublish(payload);
   }
@@ -972,6 +1021,18 @@ export class PlatformAdapter implements IPlatformAdapter {
     this.ads.noteRunStarted();
   }
 
+  public reportEvent(eventId: string, data: Record<string, string | number> = {}): void {
+    const payload: Record<string, string | number> = { ...data };
+    if (this.isWeChat && typeof wx !== 'undefined' && typeof wx.reportEvent === 'function') {
+      try {
+        wx.reportEvent(eventId, payload);
+      } catch (err) {
+        if (ANALYTICS_DEBUG) console.warn('[pizza][analytics] reportEvent failed', eventId, err);
+      }
+    }
+    if (ANALYTICS_DEBUG) console.info('[pizza][analytics]', eventId, payload);
+  }
+
   // ------------------------------------------------------------------ 主循环
 
   public requestFrame(cb: (timestamp: number) => void): number {
@@ -1036,16 +1097,21 @@ function parseChallengeLaunch(query?: Record<string, string | undefined>): Chall
   if (typeof raw !== 'string' || raw.length === 0) return null;
   const height = Number(query?.h);
   const score = Number(query?.s);
+  const rawAlias = typeof query?.by === 'string' ? query.by.replace(/[^0-9A-Za-z]/g, '').toUpperCase() : '';
+  const targetHeight = Number(query?.t);
   return {
     code: raw.slice(0, 24),
     height: Number.isFinite(height) && height > 0 ? Math.floor(height) : 0,
     score: Number.isFinite(score) && score > 0 ? Math.floor(score) : 0,
+    alias: rawAlias.slice(0, 4) || undefined,
+    targetHeight:
+      Number.isFinite(targetHeight) && targetHeight > 0 ? Math.floor(targetHeight) : undefined,
   };
 }
 
 function makeLaunchKey(query?: Record<string, string | undefined>): string {
   if (!query?.code) return '';
-  return `${query.code}|${query.h ?? ''}|${query.s ?? ''}`;
+  return `${query.code}|${query.h ?? ''}|${query.s ?? ''}|${query.by ?? ''}`;
 }
 
 function traceCardRoundRect(
@@ -1119,6 +1185,8 @@ export function drawScoreCardGraphic(
   const bestScore = Math.max(score, Math.floor(card.bestScore));
   const alias = (card.alias || 'CHEF').replace(/[^0-9A-Za-z]/g, '').toUpperCase().slice(0, 4) || 'CHEF';
   const rankBadge = getChefRankBadge(height, score);
+  const titleText = (card.title || '').trim() || rankBadge.title;
+  const titleColor = card.title ? card.titleColor || rankBadge.color : rankBadge.color;
   const chefNum = Math.max(1, Math.floor(card.chefNumber ?? 1));
   const serialStr = String(chefNum).padStart(7, '0');
   const chefDays = Math.max(1, Math.floor(card.chefDays ?? 1));
@@ -1226,9 +1294,9 @@ export function drawScoreCardGraphic(
   ctx.fillText(`CHEF · ${alias}`, towerCx, 194.5);
 
   // 5. 右侧主厨档案表格（5行，带细分割线）
-  const modeLabel = String(card.modeName || '经典无尽');
+  const modeLabel = String(card.modeName || '无尽冲分');
   const rows: Array<{ label: string; value: string; valueColor: string; bold?: boolean }> = [
-    { label: '主厨称号', value: rankBadge.title, valueColor: rankBadge.color, bold: true },
+    { label: '主厨称号', value: titleText, valueColor: titleColor, bold: true },
     { label: '掌勺厨龄', value: `${chefDays} 天`, valueColor: '#292524' },
     { label: '当前模式', value: modeLabel, valueColor: '#292524' },
     { label: '已过关卡', value: `${clearedStages} / ${totalStages} 关`, valueColor: '#292524' },
@@ -1284,12 +1352,21 @@ export function drawScoreCardGraphic(
 
   // 7. 中部核心总分与认证副标
   ctx.textAlign = 'center';
+  const challengePrefix =
+    card.challengeOutcome === 'win'
+      ? `挑战成功${card.challengeOpponent ? ` · 赢了 ${card.challengeOpponent}` : ''} · `
+      : card.challengeOutcome === 'lose'
+        ? `挑战失败${card.challengeOpponent ? ` · 惜败 ${card.challengeOpponent}` : ''} · `
+        : card.challengeOutcome === 'tie'
+          ? `挑战打平${card.challengeOpponent ? ` · 对手 ${card.challengeOpponent}` : ''} · `
+          : '';
   const statusText =
-    typeof card.stars === 'number' && card.stars > 0
+    challengePrefix +
+    (typeof card.stars === 'number' && card.stars > 0
       ? `${'★'.repeat(card.stars)}${'☆'.repeat(Math.max(0, 3 - card.stars))} 通关认证 · 个人最佳 ${bestScore}`
       : card.isNewBest
         ? '★ 刷新个人最高纪录 ★'
-        : `本局积分 · 个人最佳 ${bestScore}`;
+        : `本局积分 · 个人最佳 ${bestScore}`);
   ctx.fillStyle = card.isNewBest || (card.stars ?? 0) > 0 ? '#059669' : '#92400E';
   ctx.font = '800 12.5px system-ui, "PingFang SC", sans-serif';
   ctx.fillText(statusText, w / 2, 222);

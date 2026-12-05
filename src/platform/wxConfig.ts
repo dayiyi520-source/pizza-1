@@ -58,6 +58,8 @@ export const AD_PLACEHOLDER_PREFIX = 'adunit-REPLACE';
 
 /** 广告调试日志（Console 里以 [pizza][ad] 开头）。接入期保持 true，正式上线后可改 false。 */
 export const AD_DEBUG = true;
+/** 本地打印埋点，方便开发者工具核对；正式环境可改为 false。 */
+export const ANALYTICS_DEBUG = true;
 
 /** 广告频控参数（可后续接入远端配置 / A/B）。 */
 export const AD_RULES = {

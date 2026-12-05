@@ -15,6 +15,16 @@ export type PizzaSpecialEffect =
   | 'crispy_score'
   | 'anchor_fifth';
 
+/** 披萨外观的配料风格（仅影响烘焙贴图，不影响物理/口感数值）。 */
+export type PizzaSkinToppingStyle = 'classic' | 'extra_cheese' | 'hellfire' | 'frozen';
+
+/** ResourceManager 只需要外观的绘制参数，避免反向依赖 GameCore 造成循环引用。 */
+export interface PizzaSkinPaint {
+  id: string;
+  crustTint: string;
+  toppingStyle: PizzaSkinToppingStyle;
+}
+
 export interface PizzaFlavorMeta {
   id: string;
   name: string;
@@ -315,9 +325,35 @@ export const PIZZA_FLAVORS: PizzaFlavorMeta[] = [
   },
 ];
 
+function parseHexColor(hex: string): [number, number, number] {
+  const raw = hex.replace('#', '');
+  const full = raw.length === 3 ? raw.split('').map((c) => c + c).join('') : raw;
+  const n = Number.parseInt(full, 16);
+  if (!Number.isFinite(n) || full.length !== 6) return [255, 255, 255];
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+function mixHexColor(hex: string, target: string, amount: number): string {
+  const a = parseHexColor(hex);
+  const b = parseHexColor(target);
+  const t = Math.max(0, Math.min(1, amount));
+  const rgb = a.map((v, i) => Math.round(v + (b[i] - v) * t));
+  return `#${rgb.map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+}
+
+function lightenHexColor(hex: string, amount: number): string {
+  return mixHexColor(hex, '#FFFFFF', amount);
+}
+
+function darkenHexColor(hex: string, amount: number): string {
+  return mixHexColor(hex, '#000000', amount);
+}
+
 export class ResourceManager {
   private platform: IPlatformAdapter;
   private pizzaSprites: OffscreenCanvasSurface[] = [];
+  /** 按「外观 + 风味」懒烘焙缓存；classic/未指定外观时复用基础贴图。 */
+  private skinSprites = new Map<string, OffscreenCanvasSurface>();
   private platterSprite: OffscreenCanvasSurface | null = null;
   private clawSprite: OffscreenCanvasSurface | null = null;
   private initialized = false;
@@ -336,10 +372,19 @@ export class ResourceManager {
     this.initialized = true;
   }
 
-  public getPizzaSprite(index: number): OffscreenCanvasSurface {
+  public getPizzaSprite(index: number, paint?: PizzaSkinPaint): OffscreenCanvasSurface {
+    if (!this.initialized) this.preloadAll();
     const safeIdx =
       ((index % this.pizzaSprites.length) + this.pizzaSprites.length) % this.pizzaSprites.length;
-    return this.pizzaSprites[safeIdx];
+    if (!paint || paint.id === 'classic') return this.pizzaSprites[safeIdx];
+
+    const cacheKey = `${paint.id}:${safeIdx}`;
+    const cached = this.skinSprites.get(cacheKey);
+    if (cached) return cached;
+
+    const baked = this.bakePizzaSprite(PIZZA_FLAVORS[safeIdx], safeIdx, paint);
+    this.skinSprites.set(cacheKey, baked);
+    return baked;
   }
 
   public getPlatterSprite(): OffscreenCanvasSurface {
@@ -352,7 +397,11 @@ export class ResourceManager {
     return this.clawSprite!;
   }
 
-  private bakePizzaSprite(flavor: PizzaFlavorMeta, flavorIdx: number): OffscreenCanvasSurface {
+  private bakePizzaSprite(
+    flavor: PizzaFlavorMeta,
+    flavorIdx: number,
+    paint?: PizzaSkinPaint,
+  ): OffscreenCanvasSurface {
     const w = flavor.width;
     const h = flavor.height;
     const pad = this.spritePad;
@@ -363,6 +412,17 @@ export class ResourceManager {
     const topCy = pad + h * 0.42;
     const rx = w / 2;
     const ry = h * 0.42;
+    const hasSkin = Boolean(paint && paint.id !== 'classic');
+    const crustColor = hasSkin && paint ? paint.crustTint : flavor.crustColor;
+    const crustRimColor = hasSkin && paint
+      ? lightenHexColor(paint.crustTint, 0.3)
+      : flavor.crustRimColor;
+    const crustSideDark = hasSkin && paint
+      ? darkenHexColor(paint.crustTint, 0.35)
+      : '#9A5114';
+    const crustSideDarker = hasSkin && paint
+      ? darkenHexColor(paint.crustTint, 0.5)
+      : '#85420D';
     const sideDepth =
       flavorIdx === 8
         ? 7
@@ -383,9 +443,9 @@ export class ResourceManager {
     ctx.closePath();
 
     const sideGrad = ctx.createLinearGradient(cx - rx, topCy, cx + rx, topCy + sideDepth);
-    sideGrad.addColorStop(0, '#9A5114');
-    sideGrad.addColorStop(0.5, flavor.crustColor);
-    sideGrad.addColorStop(1, '#85420D');
+    sideGrad.addColorStop(0, crustSideDark);
+    sideGrad.addColorStop(0.5, crustColor);
+    sideGrad.addColorStop(1, crustSideDarker);
     ctx.fillStyle = sideGrad;
     ctx.fill();
     ctx.lineWidth = 2.6;
@@ -427,9 +487,9 @@ export class ResourceManager {
     ctx.beginPath();
     ctx.ellipse(cx, topCy, rx, ry, 0, 0, Math.PI * 2);
     const rimGrad = ctx.createRadialGradient(cx - rx * 0.2, topCy - ry * 0.3, 4, cx, topCy, rx);
-    rimGrad.addColorStop(0, '#FFE4A3');
-    rimGrad.addColorStop(0.7, flavor.crustRimColor);
-    rimGrad.addColorStop(1, flavor.crustColor);
+    rimGrad.addColorStop(0, hasSkin && paint ? lightenHexColor(paint.crustTint, 0.5) : '#FFE4A3');
+    rimGrad.addColorStop(0.7, crustRimColor);
+    rimGrad.addColorStop(1, crustColor);
     ctx.fillStyle = rimGrad;
     ctx.fill();
     ctx.lineWidth = 2.6;
@@ -445,7 +505,7 @@ export class ResourceManager {
       [0.82, -0.25, 2.5],
       [-0.22, -0.78, 2.4],
     ];
-    ctx.fillStyle = '#B45309';
+    ctx.fillStyle = hasSkin && paint ? darkenHexColor(paint.crustTint, 0.42) : '#B45309';
     for (const [bx, by, br] of blisters) {
       ctx.beginPath();
       ctx.ellipse(cx + bx * rx * 0.9, topCy + by * ry * 0.86, br, br * 0.55, 0.2, 0, Math.PI * 2);
@@ -480,6 +540,11 @@ export class ResourceManager {
 
     // 6. 专属风味配料绘制
     this.drawToppings(ctx, flavorIdx, cx, topCy, innerRx * 0.78, innerRy * 0.72);
+
+    // 6.5 披萨外观的配料风格叠加（不覆盖风味本体，保留辨识度）
+    if (hasSkin && paint && paint.toppingStyle !== 'classic') {
+      this.drawSkinToppings(ctx, paint.toppingStyle, cx, topCy, innerRx * 0.78, innerRy * 0.72);
+    }
 
     // 7. 特殊款顶部亮边光环
     if (flavorIdx >= 5) {
@@ -766,6 +831,139 @@ export class ResourceManager {
           ctx.fillStyle = '#FDE047';
           ctx.fillRect(px - 3, py - 3.5, 6, 2.5);
         }
+      }
+    }
+  }
+
+  /**
+   * 外观专属配料叠加：
+   * 只做视觉差异，不改 flavor 的物理/口感参数；
+   * 叠在风味配料之上，保证同一款披萨换外观后仍能认出本体。
+   */
+  private drawSkinToppings(
+    ctx: CanvasRenderingContext2D,
+    style: PizzaSkinToppingStyle,
+    cx: number,
+    cy: number,
+    rx: number,
+    ry: number,
+  ): void {
+    const s = Math.max(0.7, rx / 37);
+
+    if (style === 'extra_cheese') {
+      // 超厚芝士：额外的融化芝士块 + 拉丝
+      const blobs = [
+        [-0.45, -0.12, 5.4, 2.6],
+        [-0.08, 0.28, 5.8, 2.8],
+        [0.36, -0.2, 5.0, 2.4],
+        [0.12, -0.48, 4.4, 2.1],
+        [0.58, 0.22, 4.8, 2.2],
+      ];
+      for (const [bx, by, bw, bh] of blobs) {
+        const px = cx + bx * rx;
+        const py = cy + by * ry;
+        ctx.beginPath();
+        ctx.ellipse(px, py, bw * s, bh * s, 0.15, 0, Math.PI * 2);
+        ctx.fillStyle = '#FFF7D6';
+        ctx.fill();
+        ctx.lineWidth = 1.2;
+        ctx.strokeStyle = '#FBBF24';
+        ctx.stroke();
+      }
+      ctx.strokeStyle = '#FEF3C7';
+      ctx.lineWidth = 1.8 * s;
+      ctx.lineCap = 'round';
+      for (const [sx, sy, ex, ey] of [
+        [-0.2, 0.1, 0.05, 0.55],
+        [0.3, -0.05, 0.5, 0.4],
+        [-0.5, 0.25, -0.28, 0.5],
+      ]) {
+        ctx.beginPath();
+        ctx.moveTo(cx + sx * rx, cy + sy * ry);
+        ctx.quadraticCurveTo(
+          cx + ((sx + ex) / 2) * rx,
+          cy + ((sy + ey) / 2) * ry + 3 * s,
+          cx + ex * rx,
+          cy + ey * ry,
+        );
+        ctx.stroke();
+      }
+      return;
+    }
+
+    if (style === 'hellfire') {
+      // 地狱火辣：辣椒碎 + 辣籽
+      const flakes = [
+        [-0.52, 0.05, -0.15],
+        [-0.2, -0.38, 0.2],
+        [0.12, 0.45, -0.1],
+        [0.44, -0.12, 0.25],
+        [0.3, 0.28, 0.1],
+        [-0.05, 0.08, 0.35],
+      ];
+      for (const [fx, fy, fr] of flakes) {
+        const px = cx + fx * rx;
+        const py = cy + fy * ry;
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.rotate(fr);
+        ctx.beginPath();
+        ctx.moveTo(-3.2 * s, 1.6 * s);
+        ctx.lineTo(0, -2.6 * s);
+        ctx.lineTo(3.2 * s, 1.6 * s);
+        ctx.closePath();
+        ctx.fillStyle = '#B91C1C';
+        ctx.fill();
+        ctx.lineWidth = 0.9;
+        ctx.strokeStyle = '#7F1D1D';
+        ctx.stroke();
+        ctx.restore();
+      }
+      ctx.fillStyle = '#F59E0B';
+      for (const [sx, sy] of [
+        [-0.32, -0.1],
+        [0.18, 0.18],
+        [0.5, -0.2],
+      ]) {
+        ctx.beginPath();
+        ctx.ellipse(cx + sx * rx, cy + sy * ry, 1.6 * s, 1.1 * s, 0.3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      return;
+    }
+
+    if (style === 'frozen') {
+      // 冰冻蔬菜：霜冻斑 + 薄荷叶
+      const frosts = [
+        [-0.46, -0.2, 4.8, 2.3],
+        [-0.12, 0.3, 5.2, 2.4],
+        [0.32, -0.28, 4.4, 2.0],
+        [0.58, 0.22, 3.8, 1.8],
+      ];
+      for (const [fx, fy, fw, fh] of frosts) {
+        ctx.beginPath();
+        ctx.ellipse(cx + fx * rx, cy + fy * ry, fw * s, fh * s, 0.2, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(186, 230, 253, 0.82)';
+        ctx.fill();
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = 'rgba(103, 232, 249, 0.9)';
+        ctx.stroke();
+      }
+      for (const [lx, ly, lr] of [
+        [-0.28, 0.05, -0.45],
+        [0.22, 0.18, 0.35],
+      ]) {
+        ctx.save();
+        ctx.translate(cx + lx * rx, cy + ly * ry);
+        ctx.rotate(lr);
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 4.2 * s, 1.9 * s, 0, 0, Math.PI * 2);
+        ctx.fillStyle = '#34D399';
+        ctx.fill();
+        ctx.lineWidth = 0.8;
+        ctx.strokeStyle = '#065F46';
+        ctx.stroke();
+        ctx.restore();
       }
     }
   }

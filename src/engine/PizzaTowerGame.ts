@@ -93,6 +93,9 @@ export class PizzaTowerGame {
           } else if (this.core.state === 'DAILY_SIGNIN') {
             this.platform.playSound('click');
             this.core.closeSigninModal();
+          } else if (this.core.state === 'EVENTS') {
+            this.platform.playSound('click');
+            this.core.closeEvents();
           } else if (this.core.state === 'CHAPTER_STORY') {
             this.platform.playSound('click');
             if (this.core.chapterStoryView.mode === 'detail') {

@@ -156,6 +156,7 @@ interface WxApi {
   getStorageSync(key: string): string;
   setClipboardData(opts: { data: string; success?: () => void; fail?: () => void }): void;
 
+  reportEvent?: (eventId: string, data?: Record<string, unknown>) => void;
   getLaunchOptionsSync?(): { query?: Record<string, string>; scene?: number };
   showShareMenu?(opts: { withShareTicket?: boolean; menus?: string[] }): void;
   updateShareMenu?(opts: { withShareTicket?: boolean }): void;

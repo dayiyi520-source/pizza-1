@@ -1,0 +1,781 @@
+[
+  {
+    "id": "off_balance",
+    "name": "平衡厨房",
+    "desc": "无风静盘 · 新手先练稳",
+    "ruleTag": "入门",
+    "targetHeight": 8,
+    "accent": "#F59E0B",
+    "config": {
+      "gravity": 1.2,
+      "wobbleSpeed": 2,
+      "wobbleRange": 100,
+      "friction": 1,
+      "bounciness": 0.2,
+      "windMax": 0,
+      "platterMoveAmp": 0,
+      "labMode": 0
+    },
+    "week": ""
+  },
+  {
+    "id": "off_moon",
+    "name": "月球厨房",
+    "desc": "低重慢落 + 高弹 · 落点要提前量",
+    "ruleTag": "低重力",
+    "targetHeight": 9,
+    "accent": "#38BDF8",
+    "config": {
+      "gravity": 0.65,
+      "wobbleSpeed": 1.5,
+      "wobbleRange": 108,
+      "friction": 1.05,
+      "bounciness": 0.42,
+      "windMax": 25,
+      "platterMoveAmp": 0,
+      "labMode": 1
+    },
+    "week": ""
+  },
+  {
+    "id": "off_gale",
+    "name": "逆风厨房",
+    "desc": "110 级强风 · 顶风预判落点",
+    "ruleTag": "强风",
+    "targetHeight": 10,
+    "accent": "#10B981",
+    "config": {
+      "gravity": 1.35,
+      "wobbleSpeed": 2.5,
+      "wobbleRange": 84,
+      "friction": 1.15,
+      "bounciness": 0.15,
+      "windMax": 110,
+      "platterMoveAmp": 16,
+      "labMode": 2
+    },
+    "week": ""
+  },
+  {
+    "id": "off_ice",
+    "name": "冰面滑行",
+    "desc": "低摩擦 + 移动餐盘 · 落上去会滑",
+    "ruleTag": "冰面",
+    "targetHeight": 10,
+    "accent": "#7DD3FC",
+    "config": {
+      "gravity": 1.25,
+      "wobbleSpeed": 2.3,
+      "wobbleRange": 106,
+      "friction": 0.55,
+      "bounciness": 0.28,
+      "windMax": 30,
+      "platterMoveAmp": 24,
+      "labMode": 3
+    },
+    "week": ""
+  },
+  {
+    "id": "off_heavy",
+    "name": "重锤厨房",
+    "desc": "高重力 · 每一块都砸得更实",
+    "ruleTag": "高重力",
+    "targetHeight": 9,
+    "accent": "#FB923C",
+    "config": {
+      "gravity": 1.75,
+      "wobbleSpeed": 1.9,
+      "wobbleRange": 98,
+      "friction": 1.2,
+      "bounciness": 0.16,
+      "windMax": 0,
+      "platterMoveAmp": 0,
+      "labMode": 0
+    },
+    "week": ""
+  },
+  {
+    "id": "off_storm",
+    "name": "暴风眼",
+    "desc": "95 级风 + 短周期 · 找风停的瞬间",
+    "ruleTag": "风暴",
+    "targetHeight": 10,
+    "accent": "#22D3EE",
+    "config": {
+      "gravity": 1.3,
+      "wobbleSpeed": 2.6,
+      "wobbleRange": 100,
+      "friction": 0.95,
+      "bounciness": 0.2,
+      "windMax": 95,
+      "platterMoveAmp": 10,
+      "labMode": 2
+    },
+    "week": ""
+  },
+  {
+    "id": "off_drunk",
+    "name": "醉汉餐盘",
+    "desc": "摆速极快 + 宽摆幅 · 餐盘像喝多了",
+    "ruleTag": "快摆",
+    "targetHeight": 9,
+    "accent": "#C084FC",
+    "config": {
+      "gravity": 1.2,
+      "wobbleSpeed": 2.8,
+      "wobbleRange": 112,
+      "friction": 0.95,
+      "bounciness": 0.22,
+      "windMax": 0,
+      "platterMoveAmp": 18,
+      "labMode": 3
+    },
+    "week": ""
+  },
+  {
+    "id": "off_maglev",
+    "name": "磁浮滑盘",
+    "desc": "宽幅移动餐盘 + 低摩擦 · 追着落点跑",
+    "ruleTag": "移动盘",
+    "targetHeight": 10,
+    "accent": "#A78BFA",
+    "config": {
+      "gravity": 1.1,
+      "wobbleSpeed": 2.2,
+      "wobbleRange": 104,
+      "friction": 0.7,
+      "bounciness": 0.24,
+      "windMax": 0,
+      "platterMoveAmp": 30,
+      "labMode": 3
+    },
+    "week": ""
+  },
+  {
+    "id": "off_bounce",
+    "name": "弹跳奶酪",
+    "desc": "高弹 + 低重力 · 落点会回弹",
+    "ruleTag": "高弹",
+    "targetHeight": 9,
+    "accent": "#FDE047",
+    "config": {
+      "gravity": 0.95,
+      "wobbleSpeed": 2,
+      "wobbleRange": 104,
+      "friction": 0.9,
+      "bounciness": 0.5,
+      "windMax": 0,
+      "platterMoveAmp": 0,
+      "labMode": 1
+    },
+    "week": ""
+  },
+  {
+    "id": "off_narrow",
+    "name": "窄摆厨房",
+    "desc": "摆幅收窄 · 只在中间小范围晃",
+    "ruleTag": "窄摆",
+    "targetHeight": 9,
+    "accent": "#FCA5A5",
+    "config": {
+      "gravity": 1.2,
+      "wobbleSpeed": 2.4,
+      "wobbleRange": 70,
+      "friction": 1,
+      "bounciness": 0.18,
+      "windMax": 0,
+      "platterMoveAmp": 0,
+      "labMode": 0
+    },
+    "week": ""
+  },
+  {
+    "id": "off_fast",
+    "name": "快摆厨房",
+    "desc": "摆速 3.2 · 手要跟上节奏",
+    "ruleTag": "快摆",
+    "targetHeight": 9,
+    "accent": "#FDBA74",
+    "config": {
+      "gravity": 1.3,
+      "wobbleSpeed": 3.2,
+      "wobbleRange": 90,
+      "friction": 1,
+      "bounciness": 0.2,
+      "windMax": 0,
+      "platterMoveAmp": 0,
+      "labMode": 0
+    },
+    "week": ""
+  },
+  {
+    "id": "off_slow",
+    "name": "慢动作",
+    "desc": "低重力 + 慢摆 · 适合观察落点",
+    "ruleTag": "慢速",
+    "targetHeight": 8,
+    "accent": "#6EE7B7",
+    "config": {
+      "gravity": 0.7,
+      "wobbleSpeed": 1.5,
+      "wobbleRange": 96,
+      "friction": 1.1,
+      "bounciness": 0.2,
+      "windMax": 0,
+      "platterMoveAmp": 0,
+      "labMode": 1
+    },
+    "week": ""
+  },
+  {
+    "id": "off_lowfric",
+    "name": "低摩擦高风",
+    "desc": "冰面 + 强风 · 双重漂移",
+    "ruleTag": "冰风",
+    "targetHeight": 10,
+    "accent": "#67E8F9",
+    "config": {
+      "gravity": 1.15,
+      "wobbleSpeed": 2.2,
+      "wobbleRange": 106,
+      "friction": 0.6,
+      "bounciness": 0.3,
+      "windMax": 75,
+      "platterMoveAmp": 0,
+      "labMode": 2
+    },
+    "week": ""
+  },
+  {
+    "id": "off_heavyfast",
+    "name": "高重力快摆",
+    "desc": "重锤 + 快摆 · 又砸又晃",
+    "ruleTag": "综合",
+    "targetHeight": 9,
+    "accent": "#F87171",
+    "config": {
+      "gravity": 1.65,
+      "wobbleSpeed": 2.9,
+      "wobbleRange": 100,
+      "friction": 1.1,
+      "bounciness": 0.18,
+      "windMax": 0,
+      "platterMoveAmp": 0,
+      "labMode": 0
+    },
+    "week": ""
+  },
+  {
+    "id": "off_windmill",
+    "name": "大风车",
+    "desc": "80 级风 + 快摆 · 像在风车里投披萨",
+    "ruleTag": "强风",
+    "targetHeight": 9,
+    "accent": "#34D399",
+    "config": {
+      "gravity": 1.25,
+      "wobbleSpeed": 2.2,
+      "wobbleRange": 104,
+      "friction": 1,
+      "bounciness": 0.2,
+      "windMax": 80,
+      "platterMoveAmp": 0,
+      "labMode": 2
+    },
+    "week": ""
+  },
+  {
+    "id": "off_slidewind",
+    "name": "滑盘狂风",
+    "desc": "移动餐盘 + 70 级风 · 双线预判",
+    "ruleTag": "综合",
+    "targetHeight": 10,
+    "accent": "#FBBF24",
+    "config": {
+      "gravity": 1.2,
+      "wobbleSpeed": 2.4,
+      "wobbleRange": 104,
+      "friction": 0.85,
+      "bounciness": 0.24,
+      "windMax": 70,
+      "platterMoveAmp": 28,
+      "labMode": 3
+    },
+    "week": ""
+  },
+  {
+    "id": "off_moonslide",
+    "name": "月球滑盘",
+    "desc": "低重力 + 移动餐盘 · 慢飘着追盘",
+    "ruleTag": "低重力",
+    "targetHeight": 9,
+    "accent": "#93C5FD",
+    "config": {
+      "gravity": 0.7,
+      "wobbleSpeed": 1.8,
+      "wobbleRange": 108,
+      "friction": 0.7,
+      "bounciness": 0.35,
+      "windMax": 0,
+      "platterMoveAmp": 26,
+      "labMode": 3
+    },
+    "week": ""
+  },
+  {
+    "id": "off_quake",
+    "name": "地震厨房",
+    "desc": "超快摆 + 高弹 · 塔身一直在抖",
+    "ruleTag": "高弹",
+    "targetHeight": 9,
+    "accent": "#FDBA74",
+    "config": {
+      "gravity": 1.1,
+      "wobbleSpeed": 3.2,
+      "wobbleRange": 110,
+      "friction": 0.9,
+      "bounciness": 0.35,
+      "windMax": 0,
+      "platterMoveAmp": 0,
+      "labMode": 1
+    },
+    "week": ""
+  },
+  {
+    "id": "off_sticky",
+    "name": "粘滞厨房",
+    "desc": "高摩擦 + 高重力 · 落点很难修正",
+    "ruleTag": "粘滞",
+    "targetHeight": 9,
+    "accent": "#FCD34D",
+    "config": {
+      "gravity": 1.5,
+      "wobbleSpeed": 1.9,
+      "wobbleRange": 96,
+      "friction": 1.5,
+      "bounciness": 0.12,
+      "windMax": 0,
+      "platterMoveAmp": 0,
+      "labMode": 0
+    },
+    "week": ""
+  },
+  {
+    "id": "off_hell",
+    "name": "地狱厨房",
+    "desc": "强风 + 滑盘 + 快摆 · 全要素",
+    "ruleTag": "地狱",
+    "targetHeight": 10,
+    "accent": "#EF4444",
+    "config": {
+      "gravity": 1.5,
+      "wobbleSpeed": 2.7,
+      "wobbleRange": 108,
+      "friction": 0.7,
+      "bounciness": 0.26,
+      "windMax": 110,
+      "platterMoveAmp": 30,
+      "labMode": 3
+    },
+    "week": ""
+  },
+  {
+    "id": "w49_reverse_wind",
+    "week": "2026-W49",
+    "name": "反手风车",
+    "desc": "反向阵风 + 移动餐盘 · 逆着风找落点",
+    "ruleTag": "逆风",
+    "targetHeight": 10,
+    "accent": "#34D399",
+    "config": {
+      "gravity": 1.3,
+      "wobbleSpeed": 2.5,
+      "wobbleRange": 96,
+      "friction": 1,
+      "bounciness": 0.2,
+      "windMax": 100,
+      "platterMoveAmp": 18,
+      "labMode": 2
+    }
+  },
+  {
+    "id": "w49_cotton",
+    "week": "2026-W49",
+    "name": "棉花糖塔",
+    "desc": "超低重力 + 高弹 · 慢落轻放",
+    "ruleTag": "低重",
+    "targetHeight": 9,
+    "accent": "#F9A8D4",
+    "config": {
+      "gravity": 0.6,
+      "wobbleSpeed": 1.6,
+      "wobbleRange": 108,
+      "friction": 1.1,
+      "bounciness": 0.48,
+      "windMax": 0,
+      "platterMoveAmp": 0,
+      "labMode": 1
+    }
+  },
+  {
+    "id": "w49_narrow_fast",
+    "week": "2026-W49",
+    "name": "窄窗快投",
+    "desc": "窄摆幅 + 快摆速 · 抓瞬间",
+    "ruleTag": "精准",
+    "targetHeight": 10,
+    "accent": "#FDE047",
+    "config": {
+      "gravity": 1.25,
+      "wobbleSpeed": 3,
+      "wobbleRange": 72,
+      "friction": 1.05,
+      "bounciness": 0.18,
+      "windMax": 20,
+      "platterMoveAmp": 0,
+      "labMode": 0
+    }
+  },
+  {
+    "id": "w50_quake_slide",
+    "week": "2026-W50",
+    "name": "地震滑盘",
+    "desc": "超快摆 + 低摩擦滑盘 · 一直在追",
+    "ruleTag": "快摆",
+    "targetHeight": 10,
+    "accent": "#FB923C",
+    "config": {
+      "gravity": 1.2,
+      "wobbleSpeed": 3.1,
+      "wobbleRange": 106,
+      "friction": 0.65,
+      "bounciness": 0.3,
+      "windMax": 25,
+      "platterMoveAmp": 30,
+      "labMode": 3
+    }
+  },
+  {
+    "id": "w50_heavy_narrow",
+    "week": "2026-W50",
+    "name": "重锤窄摆",
+    "desc": "高重力 + 窄摆幅 · 落点更重更准",
+    "ruleTag": "重锤",
+    "targetHeight": 9,
+    "accent": "#F87171",
+    "config": {
+      "gravity": 1.8,
+      "wobbleSpeed": 2,
+      "wobbleRange": 74,
+      "friction": 1.3,
+      "bounciness": 0.12,
+      "windMax": 0,
+      "platterMoveAmp": 0,
+      "labMode": 0
+    }
+  },
+  {
+    "id": "w50_tailwind",
+    "week": "2026-W50",
+    "name": "顺风冲刺",
+    "desc": "90 级顺风 + 轻摆 · 借风加速",
+    "ruleTag": "顺风",
+    "targetHeight": 10,
+    "accent": "#38BDF8",
+    "config": {
+      "gravity": 1.1,
+      "wobbleSpeed": 2.3,
+      "wobbleRange": 100,
+      "friction": 1,
+      "bounciness": 0.22,
+      "windMax": 90,
+      "platterMoveAmp": 0,
+      "labMode": 2
+    }
+  },
+  {
+    "id": "w51_ice_fire",
+    "week": "2026-W51",
+    "name": "冰火双盘",
+    "desc": "冰面低摩擦 + 强风滑盘 · 双线预判",
+    "ruleTag": "冰火",
+    "targetHeight": 11,
+    "accent": "#F472B6",
+    "config": {
+      "gravity": 1.3,
+      "wobbleSpeed": 2.6,
+      "wobbleRange": 104,
+      "friction": 0.55,
+      "bounciness": 0.35,
+      "windMax": 55,
+      "platterMoveAmp": 28,
+      "labMode": 3
+    }
+  },
+  {
+    "id": "w51_moon_bounce",
+    "week": "2026-W51",
+    "name": "月球弹跳",
+    "desc": "低重力 + 超高弹 · 会弹两下",
+    "ruleTag": "月球",
+    "targetHeight": 9,
+    "accent": "#93C5FD",
+    "config": {
+      "gravity": 0.65,
+      "wobbleSpeed": 1.9,
+      "wobbleRange": 112,
+      "friction": 0.95,
+      "bounciness": 0.52,
+      "windMax": 15,
+      "platterMoveAmp": 0,
+      "labMode": 1
+    }
+  },
+  {
+    "id": "w51_storm_gate",
+    "week": "2026-W51",
+    "name": "暴风窄门",
+    "desc": "115 级强风 + 窄摆 · 顶风入窄门",
+    "ruleTag": "暴风",
+    "targetHeight": 10,
+    "accent": "#22D3EE",
+    "config": {
+      "gravity": 1.2,
+      "wobbleSpeed": 2.8,
+      "wobbleRange": 80,
+      "friction": 0.9,
+      "bounciness": 0.18,
+      "windMax": 115,
+      "platterMoveAmp": 12,
+      "labMode": 2
+    }
+  },
+  {
+    "id": "w52_slow_pressure",
+    "week": "2026-W52",
+    "name": "慢速高压",
+    "desc": "高重力 + 慢摆 · 每一投都要稳",
+    "ruleTag": "高压",
+    "targetHeight": 9,
+    "accent": "#FCD34D",
+    "config": {
+      "gravity": 1.9,
+      "wobbleSpeed": 1.5,
+      "wobbleRange": 100,
+      "friction": 1.2,
+      "bounciness": 0.12,
+      "windMax": 35,
+      "platterMoveAmp": 8,
+      "labMode": 0
+    }
+  },
+  {
+    "id": "w52_double_platter",
+    "week": "2026-W52",
+    "name": "双盘追猎",
+    "desc": "超宽移动餐盘 + 低摩擦 · 追着盘跑",
+    "ruleTag": "追盘",
+    "targetHeight": 10,
+    "accent": "#A78BFA",
+    "config": {
+      "gravity": 1.15,
+      "wobbleSpeed": 2.2,
+      "wobbleRange": 106,
+      "friction": 0.75,
+      "bounciness": 0.26,
+      "windMax": 20,
+      "platterMoveAmp": 34,
+      "labMode": 3
+    }
+  },
+  {
+    "id": "w52_all_wind",
+    "week": "2026-W52",
+    "name": "全风厨房",
+    "desc": "满级风 + 滑盘 + 快摆 · 全要素",
+    "ruleTag": "全风",
+    "targetHeight": 11,
+    "accent": "#EF4444",
+    "config": {
+      "gravity": 1.4,
+      "wobbleSpeed": 2.9,
+      "wobbleRange": 108,
+      "friction": 0.7,
+      "bounciness": 0.28,
+      "windMax": 120,
+      "platterMoveAmp": 24,
+      "labMode": 3
+    }
+  },
+  {
+    "id": "w53_year_end_gate",
+    "week": "2026-W53",
+    "name": "跨年窄门",
+    "desc": "105 级风 + 78 窄摆 · 顶风跨年",
+    "ruleTag": "跨年",
+    "targetHeight": 10,
+    "accent": "#22D3EE",
+    "config": {
+      "gravity": 1.2,
+      "wobbleSpeed": 2.7,
+      "wobbleRange": 78,
+      "friction": 1,
+      "bounciness": 0.18,
+      "windMax": 105,
+      "platterMoveAmp": 10,
+      "labMode": 2
+    }
+  },
+  {
+    "id": "w53_winter_slide",
+    "week": "2026-W53",
+    "name": "冬夜滑盘",
+    "desc": "低摩擦 + 宽幅滑盘 · 冬夜追盘",
+    "ruleTag": "冬夜",
+    "targetHeight": 10,
+    "accent": "#7DD3FC",
+    "config": {
+      "gravity": 1.2,
+      "wobbleSpeed": 2.2,
+      "wobbleRange": 106,
+      "friction": 0.5,
+      "bounciness": 0.3,
+      "windMax": 40,
+      "platterMoveAmp": 32,
+      "labMode": 3
+    }
+  },
+  {
+    "id": "w53_countdown",
+    "week": "2026-W53",
+    "name": "倒计时厨房",
+    "desc": "高重力 + 快节奏 · 最后 10 秒",
+    "ruleTag": "倒计时",
+    "targetHeight": 11,
+    "accent": "#FBBF24",
+    "config": {
+      "gravity": 1.6,
+      "wobbleSpeed": 2.4,
+      "wobbleRange": 96,
+      "friction": 0.9,
+      "bounciness": 0.2,
+      "windMax": 60,
+      "platterMoveAmp": 18,
+      "labMode": 2
+    }
+  },
+  {
+    "id": "w01_first_tower",
+    "week": "2027-W01",
+    "name": "新年第一塔",
+    "desc": "轻风 + 稳摆 · 慢慢起第一座塔",
+    "ruleTag": "新年",
+    "targetHeight": 9,
+    "accent": "#FDE047",
+    "config": {
+      "gravity": 1.1,
+      "wobbleSpeed": 2,
+      "wobbleRange": 100,
+      "friction": 1.05,
+      "bounciness": 0.22,
+      "windMax": 30,
+      "platterMoveAmp": 0,
+      "labMode": 0
+    }
+  },
+  {
+    "id": "w01_firework",
+    "week": "2027-W01",
+    "name": "烟花快投",
+    "desc": "超快摆 + 中强风 · 抓烟花间隙",
+    "ruleTag": "烟花",
+    "targetHeight": 10,
+    "accent": "#FB7185",
+    "config": {
+      "gravity": 1.2,
+      "wobbleSpeed": 3.2,
+      "wobbleRange": 110,
+      "friction": 0.85,
+      "bounciness": 0.3,
+      "windMax": 45,
+      "platterMoveAmp": 15,
+      "labMode": 3
+    }
+  },
+  {
+    "id": "w01_midnight_storm",
+    "week": "2027-W01",
+    "name": "零点风暴",
+    "desc": "满级风 + 滑盘 · 零点全要素",
+    "ruleTag": "零点",
+    "targetHeight": 11,
+    "accent": "#C084FC",
+    "config": {
+      "gravity": 1.3,
+      "wobbleSpeed": 2.9,
+      "wobbleRange": 102,
+      "friction": 0.8,
+      "bounciness": 0.25,
+      "windMax": 120,
+      "platterMoveAmp": 20,
+      "labMode": 3
+    }
+  },
+  {
+    "id": "w02_warm_pot",
+    "week": "2027-W02",
+    "name": "暖锅稳塔",
+    "desc": "高摩擦 + 轻风 · 适合稳稳叠高",
+    "ruleTag": "暖锅",
+    "targetHeight": 9,
+    "accent": "#FDBA74",
+    "config": {
+      "gravity": 1,
+      "wobbleSpeed": 1.7,
+      "wobbleRange": 96,
+      "friction": 1.2,
+      "bounciness": 0.16,
+      "windMax": 20,
+      "platterMoveAmp": 0,
+      "labMode": 0
+    }
+  },
+  {
+    "id": "w02_ice_bounce",
+    "week": "2027-W02",
+    "name": "冰面回弹",
+    "desc": "极低摩擦 + 高弹 · 落上去会跳",
+    "ruleTag": "冰弹",
+    "targetHeight": 10,
+    "accent": "#67E8F9",
+    "config": {
+      "gravity": 0.9,
+      "wobbleSpeed": 2.3,
+      "wobbleRange": 108,
+      "friction": 0.55,
+      "bounciness": 0.45,
+      "windMax": 35,
+      "platterMoveAmp": 18,
+      "labMode": 1
+    }
+  },
+  {
+    "id": "w02_double_gravity",
+    "week": "2027-W02",
+    "name": "双倍重力",
+    "desc": "高重力 + 稳摆 · 每块都更沉",
+    "ruleTag": "重力",
+    "targetHeight": 9,
+    "accent": "#F87171",
+    "config": {
+      "gravity": 1.95,
+      "wobbleSpeed": 2.1,
+      "wobbleRange": 100,
+      "friction": 1.15,
+      "bounciness": 0.14,
+      "windMax": 25,
+      "platterMoveAmp": 10,
+      "labMode": 0
+    }
+  }
+]

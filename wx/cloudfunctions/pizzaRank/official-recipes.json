@@ -1,0 +1,412 @@
+[
+  {
+    "code": "PZ-CBIIBI",
+    "name": "平衡厨房",
+    "alias": "官方厨房",
+    "desc": "无风静盘 · 新手先练稳",
+    "ruleTag": "入门",
+    "targetHeight": 8,
+    "official": true,
+    "week": ""
+  },
+  {
+    "code": "PZ-24MKP7013",
+    "name": "月球厨房",
+    "alias": "官方厨房",
+    "desc": "低重慢落 + 高弹 · 落点要提前量",
+    "ruleTag": "低重力",
+    "targetHeight": 9,
+    "official": true,
+    "week": ""
+  },
+  {
+    "code": "PZ-FI8N7WG2P",
+    "name": "逆风厨房",
+    "alias": "官方厨房",
+    "desc": "110 级强风 · 顶风预判落点",
+    "ruleTag": "强风",
+    "targetHeight": 10,
+    "official": true,
+    "week": ""
+  },
+  {
+    "code": "PZ-DFL3I9O3I",
+    "name": "冰面滑行",
+    "alias": "官方厨房",
+    "desc": "低摩擦 + 移动餐盘 · 落上去会滑",
+    "ruleTag": "冰面",
+    "targetHeight": 10,
+    "official": true,
+    "week": ""
+  },
+  {
+    "code": "PZ-N9GP7G",
+    "name": "重锤厨房",
+    "alias": "官方厨房",
+    "desc": "高重力 · 每一块都砸得更实",
+    "ruleTag": "高重力",
+    "targetHeight": 9,
+    "official": true,
+    "week": ""
+  },
+  {
+    "code": "PZ-EJIHBSA29",
+    "name": "暴风眼",
+    "alias": "官方厨房",
+    "desc": "95 级风 + 短周期 · 找风停的瞬间",
+    "ruleTag": "风暴",
+    "targetHeight": 10,
+    "official": true,
+    "week": ""
+  },
+  {
+    "code": "PZ-CMPHB0I3I",
+    "name": "醉汉餐盘",
+    "alias": "官方厨房",
+    "desc": "摆速极快 + 宽摆幅 · 餐盘像喝多了",
+    "ruleTag": "快摆",
+    "targetHeight": 9,
+    "official": true,
+    "week": ""
+  },
+  {
+    "code": "PZ-ADK8E0U3S",
+    "name": "磁浮滑盘",
+    "alias": "官方厨房",
+    "desc": "宽幅移动餐盘 + 低摩擦 · 追着落点跑",
+    "ruleTag": "移动盘",
+    "targetHeight": 10,
+    "official": true,
+    "week": ""
+  },
+  {
+    "code": "PZ-8BKFW001V",
+    "name": "弹跳奶酪",
+    "alias": "官方厨房",
+    "desc": "高弹 + 低重力 · 落点会回弹",
+    "ruleTag": "高弹",
+    "targetHeight": 9,
+    "official": true,
+    "week": ""
+  },
+  {
+    "code": "PZ-CG0IBP",
+    "name": "窄摆厨房",
+    "alias": "官方厨房",
+    "desc": "摆幅收窄 · 只在中间小范围晃",
+    "ruleTag": "窄摆",
+    "targetHeight": 9,
+    "official": true,
+    "week": ""
+  },
+  {
+    "code": "PZ-ERCIBQ",
+    "name": "快摆厨房",
+    "alias": "官方厨房",
+    "desc": "摆速 3.2 · 手要跟上节奏",
+    "ruleTag": "快摆",
+    "targetHeight": 9,
+    "official": true,
+    "week": ""
+  },
+  {
+    "code": "PZ-34FMB0012",
+    "name": "慢动作",
+    "alias": "官方厨房",
+    "desc": "低重力 + 慢摆 · 适合观察落点",
+    "ruleTag": "慢速",
+    "targetHeight": 8,
+    "official": true,
+    "week": ""
+  },
+  {
+    "code": "PZ-BDL5IM02I",
+    "name": "低摩擦高风",
+    "alias": "官方厨房",
+    "desc": "冰面 + 强风 · 双重漂移",
+    "ruleTag": "冰风",
+    "targetHeight": 10,
+    "official": true,
+    "week": ""
+  },
+  {
+    "code": "PZ-LNIMB5",
+    "name": "高重力快摆",
+    "alias": "官方厨房",
+    "desc": "重锤 + 快摆 · 又砸又晃",
+    "ruleTag": "综合",
+    "targetHeight": 9,
+    "official": true,
+    "week": ""
+  },
+  {
+    "code": "PZ-DDKIBN02E",
+    "name": "大风车",
+    "alias": "官方厨房",
+    "desc": "80 级风 + 快摆 · 像在风车里投披萨",
+    "ruleTag": "强风",
+    "targetHeight": 9,
+    "official": true,
+    "week": ""
+  },
+  {
+    "code": "PZ-CGKDEKS3A",
+    "name": "滑盘狂风",
+    "alias": "官方厨房",
+    "desc": "移动餐盘 + 70 级风 · 双线预判",
+    "ruleTag": "综合",
+    "targetHeight": 10,
+    "official": true,
+    "week": ""
+  },
+  {
+    "code": "PZ-38M8L0Q3B",
+    "name": "月球滑盘",
+    "alias": "官方厨房",
+    "desc": "低重力 + 移动餐盘 · 慢飘着追盘",
+    "ruleTag": "低重力",
+    "targetHeight": 9,
+    "official": true,
+    "week": ""
+  },
+  {
+    "code": "PZ-ARNFL001V",
+    "name": "地震厨房",
+    "alias": "官方厨房",
+    "desc": "超快摆 + 高弹 · 塔身一直在抖",
+    "ruleTag": "高弹",
+    "targetHeight": 9,
+    "official": true,
+    "week": ""
+  },
+  {
+    "code": "PZ-I9FZ4T",
+    "name": "粘滞厨房",
+    "alias": "官方厨房",
+    "desc": "高摩擦 + 高重力 · 落点很难修正",
+    "ruleTag": "粘滞",
+    "targetHeight": 9,
+    "official": true,
+    "week": ""
+  },
+  {
+    "code": "PZ-IKM8EWU3X",
+    "name": "地狱厨房",
+    "alias": "官方厨房",
+    "desc": "强风 + 滑盘 + 快摆 · 全要素",
+    "ruleTag": "地狱",
+    "targetHeight": 10,
+    "official": true,
+    "week": ""
+  },
+  {
+    "code": "PZ-EIFIBTI2J",
+    "name": "反手风车",
+    "alias": "官方厨房",
+    "desc": "反向阵风 + 移动餐盘 · 逆着风找落点",
+    "ruleTag": "逆风",
+    "targetHeight": 10,
+    "official": true,
+    "week": "2026-W49"
+  },
+  {
+    "code": "PZ-15MMW001Z",
+    "name": "棉花糖塔",
+    "alias": "官方厨房",
+    "desc": "超低重力 + 高弹 · 慢落轻放",
+    "ruleTag": "低重",
+    "targetHeight": 9,
+    "official": true,
+    "week": "2026-W49"
+  },
+  {
+    "code": "PZ-DO1KB600J",
+    "name": "窄窗快投",
+    "alias": "官方厨房",
+    "desc": "窄摆幅 + 快摆速 · 抓瞬间",
+    "ruleTag": "精准",
+    "targetHeight": 10,
+    "official": true,
+    "week": "2026-W49"
+  },
+  {
+    "code": "PZ-CQL7I7U3E",
+    "name": "地震滑盘",
+    "alias": "官方厨房",
+    "desc": "超快摆 + 低摩擦滑盘 · 一直在追",
+    "ruleTag": "快摆",
+    "targetHeight": 10,
+    "official": true,
+    "week": "2026-W50"
+  },
+  {
+    "code": "PZ-OB2S4X",
+    "name": "重锤窄摆",
+    "alias": "官方厨房",
+    "desc": "高重力 + 窄摆幅 · 落点更重更准",
+    "ruleTag": "重锤",
+    "targetHeight": 9,
+    "official": true,
+    "week": "2026-W50"
+  },
+  {
+    "code": "PZ-AFIIBQ02G",
+    "name": "顺风冲刺",
+    "alias": "官方厨房",
+    "desc": "90 级顺风 + 轻摆 · 借风加速",
+    "ruleTag": "顺风",
+    "targetHeight": 10,
+    "official": true,
+    "week": "2026-W50"
+  },
+  {
+    "code": "PZ-EJK3LGS3G",
+    "name": "冰火双盘",
+    "alias": "官方厨房",
+    "desc": "冰面低摩擦 + 强风滑盘 · 双线预判",
+    "ruleTag": "冰火",
+    "targetHeight": 11,
+    "official": true,
+    "week": "2026-W51"
+  },
+  {
+    "code": "PZ-29PHW401K",
+    "name": "月球弹跳",
+    "alias": "官方厨房",
+    "desc": "低重力 + 超高弹 · 会弹两下",
+    "ruleTag": "月球",
+    "targetHeight": 9,
+    "official": true,
+    "week": "2026-W51"
+  },
+  {
+    "code": "PZ-CM6FBYC2G",
+    "name": "暴风窄门",
+    "alias": "官方厨房",
+    "desc": "115 级强风 + 窄摆 · 顶风入窄门",
+    "ruleTag": "暴风",
+    "targetHeight": 10,
+    "official": true,
+    "week": "2026-W51"
+  },
+  {
+    "code": "PZ-Q4IP4A809",
+    "name": "慢速高压",
+    "alias": "官方厨房",
+    "desc": "高重力 + 慢摆 · 每一投都要稳",
+    "ruleTag": "高压",
+    "targetHeight": 9,
+    "official": true,
+    "week": "2026-W52"
+  },
+  {
+    "code": "PZ-BDLAE6Y3M",
+    "name": "双盘追猎",
+    "alias": "官方厨房",
+    "desc": "超宽移动餐盘 + 低摩擦 · 追着盘跑",
+    "ruleTag": "追盘",
+    "targetHeight": 10,
+    "official": true,
+    "week": "2026-W52"
+  },
+  {
+    "code": "PZ-GNM8IZO3V",
+    "name": "全风厨房",
+    "alias": "官方厨房",
+    "desc": "满级风 + 滑盘 + 快摆 · 全要素",
+    "ruleTag": "全风",
+    "targetHeight": 11,
+    "official": true,
+    "week": "2026-W52"
+  },
+  {
+    "code": "PZ-CK5IBVA2F",
+    "name": "跨年窄门",
+    "alias": "官方厨房",
+    "desc": "105 级风 + 78 窄摆 · 顶风跨年",
+    "ruleTag": "跨年",
+    "targetHeight": 10,
+    "official": true,
+    "week": "2026-W53"
+  },
+  {
+    "code": "PZ-CDL2ICW3H",
+    "name": "冬夜滑盘",
+    "alias": "官方厨房",
+    "desc": "低摩擦 + 宽幅滑盘 · 冬夜追盘",
+    "ruleTag": "冬夜",
+    "targetHeight": 10,
+    "official": true,
+    "week": "2026-W53"
+  },
+  {
+    "code": "PZ-KGFFBII2N",
+    "name": "倒计时厨房",
+    "alias": "官方厨房",
+    "desc": "高重力 + 快节奏 · 最后 10 秒",
+    "ruleTag": "倒计时",
+    "targetHeight": 11,
+    "official": true,
+    "week": "2026-W53"
+  },
+  {
+    "code": "PZ-ABIKB9007",
+    "name": "新年第一塔",
+    "alias": "官方厨房",
+    "desc": "轻风 + 稳摆 · 慢慢起第一座塔",
+    "ruleTag": "新年",
+    "targetHeight": 9,
+    "official": true,
+    "week": "2027-W01"
+  },
+  {
+    "code": "PZ-CRNDIDG37",
+    "name": "烟花快投",
+    "alias": "官方厨房",
+    "desc": "超快摆 + 中强风 · 抓烟花间隙",
+    "ruleTag": "烟花",
+    "targetHeight": 10,
+    "official": true,
+    "week": "2027-W01"
+  },
+  {
+    "code": "PZ-ENJCEZK3S",
+    "name": "零点风暴",
+    "alias": "官方厨房",
+    "desc": "满级风 + 滑盘 · 零点全要素",
+    "ruleTag": "零点",
+    "targetHeight": 11,
+    "official": true,
+    "week": "2027-W01"
+  },
+  {
+    "code": "PZ-97FP7600N",
+    "name": "暖锅稳塔",
+    "alias": "官方厨房",
+    "desc": "高摩擦 + 轻风 · 适合稳稳叠高",
+    "ruleTag": "暖锅",
+    "targetHeight": 9,
+    "official": true,
+    "week": "2027-W02"
+  },
+  {
+    "code": "PZ-7FM3SAI1U",
+    "name": "冰面回弹",
+    "alias": "官方厨房",
+    "desc": "极低摩擦 + 高弹 · 落上去会跳",
+    "ruleTag": "冰弹",
+    "targetHeight": 10,
+    "official": true,
+    "week": "2027-W02"
+  },
+  {
+    "code": "PZ-QCIN77A0H",
+    "name": "双倍重力",
+    "alias": "官方厨房",
+    "desc": "高重力 + 稳摆 · 每块都更沉",
+    "ruleTag": "重力",
+    "targetHeight": 9,
+    "official": true,
+    "week": "2027-W02"
+  }
+]

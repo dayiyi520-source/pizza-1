@@ -17,7 +17,9 @@
     "smoke:bundle": "node scripts/smoke-bundle.mjs",
     "verify": "npm run typecheck && npm run smoke && npm run wx:build && npm run smoke:bundle && npm run wx:check",
     "wx:check": "node scripts/check-wx-package.mjs",
-    "filing:shots": "tsx scripts/generate-filing-screenshots.ts"
+    "filing:shots": "tsx scripts/generate-filing-screenshots.ts",
+    "seed:official-weekly": "tsx scripts/seed-official-weekly.ts",
+    "sync:official-content": "tsx scripts/sync-official-content.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

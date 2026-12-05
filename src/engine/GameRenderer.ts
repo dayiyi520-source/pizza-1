@@ -20,7 +20,6 @@ import {
   drawOutlinedText,
   drawStarIcon,
   drawWrappedText,
-  hitTestRect,
   Rect,
   roundRectPath,
   wrapTextLines,
@@ -54,12 +53,6 @@ export class GameRenderer {
   public readonly ui: CanvasUIManager;
 
   private lastSliderSoundTime = 0;
-  private labRecipeScrollX = 0;
-  private labDragActive = false;
-  private labDragStartX = 0;
-  private labDragStartScrollX = 0;
-  private labDragMoved = false;
-  private readonly labRecipeViewport: Rect = { x: 18, y: 182, w: 339, h: 146 };
 
   /** 以设计区 + 四周 bleed 铺满全屏（用于弹窗遮罩/背景，避免安全区外露出黑边）。 */
   private fillViewport(ctx: CanvasRenderingContext2D, color: string): void {
@@ -81,20 +74,6 @@ export class GameRenderer {
   }
 
   public handleTouchStart(pt: TouchPoint): void {
-    if (
-      this.core.state === 'LAB' &&
-      this.core.labViewMode === 'CASUAL' &&
-      hitTestRect(pt.x, pt.y, this.labRecipeViewport, 0)
-    ) {
-      this.labDragActive = true;
-      this.labDragStartX = pt.x;
-      this.labDragStartScrollX = this.labRecipeScrollX;
-      this.labDragMoved = false;
-    } else {
-      this.labDragActive = false;
-      this.labDragMoved = false;
-    }
-
     const consumed = this.ui.handleTouchStart(pt);
     if (consumed || this.core.adModal?.active) return;
 
@@ -104,34 +83,10 @@ export class GameRenderer {
   }
 
   public handleTouchMove(pt: TouchPoint): void {
-    if (this.labDragActive && this.core.state === 'LAB' && this.core.labViewMode === 'CASUAL') {
-      const dx = pt.x - this.labDragStartX;
-      if (Math.abs(dx) > 6) {
-        this.labDragMoved = true;
-        this.ui.clearActiveButton();
-      }
-      const cardW = 154;
-      const gap = 10;
-      const maxScroll = Math.max(
-        0,
-        this.core.recipeCards.length * (cardW + gap) - gap - this.labRecipeViewport.w,
-      );
-      this.labRecipeScrollX = Math.max(0, Math.min(maxScroll, this.labDragStartScrollX - dx));
-      if (this.labDragMoved) return;
-    }
     this.ui.handleTouchMove(pt);
   }
 
   public handleTouchEnd(pt: TouchPoint): void {
-    if (this.labDragActive) {
-      const wasMoved = this.labDragMoved;
-      this.labDragActive = false;
-      this.labDragMoved = false;
-      if (wasMoved) {
-        this.ui.clearActiveButton();
-        return;
-      }
-    }
     this.ui.handleTouchEnd(pt);
   }
 
@@ -206,8 +161,19 @@ export class GameRenderer {
         this.drawTitleScreen(ctx);
         this.drawDailyChallengeModal(ctx);
         break;
+      case 'EVENTS':
+        this.drawEventsScreen(ctx);
+        break;
       case 'DAILY_SIGNIN':
-        this.drawTitleScreen(ctx);
+        if (this.core.previousState === 'CATALOG') {
+          this.drawCatalogScreen(ctx);
+        } else if (this.core.previousState === 'EVENTS') {
+          this.drawEventsScreen(ctx);
+        } else if (this.core.previousState === 'STAGE_SELECT') {
+          this.drawStageSelectScreen(ctx);
+        } else {
+          this.drawTitleScreen(ctx);
+        }
         this.drawSigninModal(ctx);
         break;
       case 'CHAPTER_STORY':
@@ -733,7 +699,10 @@ export class GameRenderer {
       for (let i = 0; i < this.core.stack.length; i++) {
         const item = this.core.stack[i];
         const relY = item.localY - PLATTER_WORLD_Y + (item.bounceY || 0);
-        const sprite = this.resources.getPizzaSprite(item.flavorIndex);
+        const sprite = this.resources.getPizzaSprite(
+          item.flavorIndex,
+          this.getSelectedSkinPaint(),
+        );
         const sx = 1 + item.squash * 0.25;
         const sy = 1 - item.squash * 0.35;
 
@@ -780,7 +749,10 @@ export class GameRenderer {
       ctx.restore();
     } else {
       for (const item of this.core.stack) {
-        const sprite = this.resources.getPizzaSprite(item.flavorIndex);
+        const sprite = this.resources.getPizzaSprite(
+          item.flavorIndex,
+          this.getSelectedSkinPaint(),
+        );
         ctx.save();
         ctx.translate(item.fallX, item.fallY);
         ctx.rotate(item.fallRot);
@@ -806,7 +778,10 @@ export class GameRenderer {
     // 3. 正在下落的披萨 + 向上垂直动感速度拖影线
     if (this.core.fallingPizza.active) {
       const fp = this.core.fallingPizza;
-      const sprite = this.resources.getPizzaSprite(fp.flavorIndex);
+      const sprite = this.resources.getPizzaSprite(
+        fp.flavorIndex,
+        this.getSelectedSkinPaint(),
+      );
       ctx.save();
       ctx.translate(fp.x, fp.y);
 
@@ -984,10 +959,17 @@ export class GameRenderer {
     ctx.restore();
   }
 
+  private getSelectedSkinPaint() {
+    return PIZZA_SKINS.find((skin) => skin.id === this.core.selectedPizzaSkin);
+  }
+
   private drawFloatingPizza(ctx: CanvasRenderingContext2D): void {
     const sx = this.core.swingX;
     const sy = this.core.swingY;
-    const pizza = this.resources.getPizzaSprite(this.core.nextFlavorIndex);
+    const pizza = this.resources.getPizzaSprite(
+      this.core.nextFlavorIndex,
+      this.getSelectedSkinPaint(),
+    );
     const flavor = PIZZA_FLAVORS[this.core.nextFlavorIndex];
 
     ctx.save();
@@ -1358,24 +1340,34 @@ export class GameRenderer {
     const w = LOGICAL_WIDTH;
     const cx = w / 2;
 
-    const claimedToday = this.core.dailyState.claimed;
+    const signinClaimed = this.core.signinState.claimedToday;
+    const hasReturnHook = !this.core.dailyState.claimed || !signinClaimed;
 
-    // 顶部左侧：订单入口与补给站（均为轻量奖励弹窗，间距增加至 10px）
+    // 顶部左侧：活动中心（订单/怪物理/周挑战/签到合并入口）与补给站
     this.ui.drawButton(ctx, {
-      id: 'title_order',
+      id: 'title_events',
       rect: { x: 14, y: 42, w: 44, h: 44 },
-      label: claimedToday ? '订单 ✓' : '订单',
-      bgTop: claimedToday ? '#10B981' : '#8B5CF6',
-      bgBottom: claimedToday ? '#059669' : '#6D28D9',
-      lipColor: claimedToday ? '#064E3B' : '#4C1D95',
-      outlineColor: claimedToday ? '#D1FAE5' : '#EDE9FE',
-      fontSize: claimedToday ? 11.5 : 12,
+      label: '活动',
+      bgTop: '#8B5CF6',
+      bgBottom: '#6D28D9',
+      lipColor: '#4C1D95',
+      outlineColor: '#EDE9FE',
+      fontSize: 12,
       radius: 12,
       onClick: () => {
         this.platform.playSound('click');
-        this.core.openDailyChallenge();
+        this.core.openEvents();
       },
     });
+    if (hasReturnHook) {
+      ctx.beginPath();
+      ctx.arc(54, 46, 5, 0, Math.PI * 2);
+      ctx.fillStyle = '#EF4444';
+      ctx.fill();
+      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = '#FFFBEB';
+      ctx.stroke();
+    }
 
     this.ui.drawButton(ctx, {
       id: 'title_supply',
@@ -1393,28 +1385,11 @@ export class GameRenderer {
       },
     });
 
-    const signinClaimed = this.core.signinState.claimedToday;
-    this.ui.drawButton(ctx, {
-      id: 'title_signin',
-      rect: { x: 122, y: 42, w: 44, h: 44 },
-      label: signinClaimed ? '签到 ✓' : '签到',
-      bgTop: signinClaimed ? '#10B981' : '#F59E0B',
-      bgBottom: signinClaimed ? '#059669' : '#D97706',
-      lipColor: signinClaimed ? '#064E3B' : '#78350F',
-      outlineColor: signinClaimed ? '#D1FAE5' : '#FFFBEB',
-      fontSize: signinClaimed ? 11.5 : 12,
-      radius: 12,
-      onClick: () => {
-        this.platform.playSound('click');
-        this.core.openSigninModal();
-      },
-    });
-
-    // 顶部左侧第四个位置：游戏圈入口（仅微信端且配置了 openlink 时显示）
+    // 顶部左侧第三个位置：游戏圈入口（仅微信端且配置了 openlink 时显示）
     if (this.platform.isGameClubEnabled()) {
       this.ui.drawButton(ctx, {
         id: 'title_game_club',
-        rect: { x: 176, y: 42, w: 44, h: 44 },
+        rect: { x: 122, y: 42, w: 44, h: 44 },
         label: '圈子',
         bgTop: '#38BDF8',
         bgBottom: '#0284C7',
@@ -1458,7 +1433,7 @@ export class GameRenderer {
       bgTop: '',
       bgBottom: '',
       lipColor: '',
-      onClick: () => this.core.openDailyChallenge(),
+      onClick: () => this.core.openEvents(),
     });
     this.ui.registerButton({
       id: 'title_rank',
@@ -1529,11 +1504,40 @@ export class GameRenderer {
     ctx.fillText('稳稳堆叠 · 叠向星空', cx, cardY + 117);
     ctx.restore();
 
-    // 主焦点 CTA：发光大圆角开始按钮（位于桌面餐盘下方，零遮挡）
+    // 主厨闯关进度条：点击进入选关；主 CTA 默认继续下一关
+    const clearedStages = this.core.getClearedStageCount();
+    const totalStars = this.core.getTotalStars();
+    const nextStage = this.core.getContinueStage();
+    const allCleared = clearedStages >= CAMPAIGN_STAGES.length;
+    const progressLabel = `主厨订单 ${clearedStages}/${CAMPAIGN_STAGES.length} · ★${totalStars}/${CAMPAIGN_STAGES.length * 3}`;
+
+    this.ui.drawButton(ctx, {
+      id: 'title_stage_select',
+      rect: { x: cx - 116, y: 290, w: 232, h: 28 },
+      label: `${progressLabel}  ›`,
+      bgTop: 'rgba(69, 26, 3, 0.92)',
+      bgBottom: 'rgba(36, 14, 5, 0.96)',
+      lipColor: '#1A0A03',
+      outlineColor: 'rgba(245, 158, 11, 0.72)',
+      textColor: '#FDE68A',
+      fontSize: 10.5,
+      radius: 14,
+      onClick: () => {
+        this.platform.playSound('click');
+        this.core.openStageSelect();
+      },
+    });
+
+    // 主焦点 CTA：默认主厨闯关，无尽冲分移到下方功能坞
+    const titleCtaLabel = allCleared
+      ? '▶  主厨闯关 · 全通关'
+      : clearedStages === 0
+        ? '▶  开始主厨闯关'
+        : `▶  继续第 ${nextStage.id} 关`;
     this.ui.drawButton(ctx, {
       id: 'title_play',
       rect: { x: 64, y: 536, w: w - 128, h: 52 },
-      label: '▶  开始叠披萨',
+      label: titleCtaLabel,
       bgTop: '#FB923C',
       bgBottom: '#EA580C',
       lipColor: '#9A3412',
@@ -1543,16 +1547,20 @@ export class GameRenderer {
       glossy: true,
       onClick: () => {
         this.platform.playSound('click');
-        this.core.startClassicGame();
+        if (allCleared) {
+          this.core.openStageSelect();
+        } else {
+          this.core.startStage(nextStage);
+        }
       },
     });
 
-    // 底部次级功能坞（单排 4 键，整界面合集：闯关、工坊、图鉴、风云榜单）
+    // 底部次级功能坞（单排 4 键：无尽冲分、工坊、图鉴、风云榜单）
     const dockW = 78;
     const dockGap = 8;
     const dockStartX = (w - (dockW * 4 + dockGap * 3)) / 2;
     const dockItems = [
-      { id: 'dock_stage', label: '主厨闯关', fn: () => this.core.openStageSelect() },
+      { id: 'dock_endless', label: '无尽冲分', fn: () => this.core.startClassicGame() },
       { id: 'dock_lab', label: '趣味工坊', fn: () => this.core.openLab() },
       { id: 'dock_cat', label: '风味图鉴', fn: () => this.core.openCatalog() },
       { id: 'dock_rank', label: '风云榜单', fn: () => this.core.openLeaderboard() },
@@ -1583,8 +1591,295 @@ export class GameRenderer {
       bgTop: '',
       bgBottom: '',
       lipColor: '',
-      onClick: () => this.core.openDailyChallenge(),
+      onClick: () => this.core.openEvents(),
     });
+  }
+
+  /**
+   * 今日活动中心：把每日订单、今日怪物理、本周主题、签到合并成一页卡列表，
+   * 作为回访钩子；卡片采用参考图的奶油底 + 彩色胶囊 + 整宽 CTA。
+   */
+  /**
+   * 今日活动中心：把每日订单、今日怪物理、本周主题、签到合并成一页卡列表。
+   * 布局参考卡片式入口，视觉沿用游戏统一的深木/暖金玻璃风：
+   * 深色玻璃卡片 + 彩色胶囊 + 金色描边 + 3D 按钮。
+   */
+  private drawEventsScreen(ctx: CanvasRenderingContext2D): void {
+    const w = LOGICAL_WIDTH;
+    const cx = w / 2;
+
+    ctx.save();
+    this.fillViewport(ctx, '#1B0D05');
+
+    // 顶部暖光晕，延续餐厅烛光氛围
+    const glow = ctx.createRadialGradient(cx, 54, 12, cx, 54, 340);
+    glow.addColorStop(0, 'rgba(245, 158, 11, 0.18)');
+    glow.addColorStop(1, 'rgba(245, 158, 11, 0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, w, 300);
+
+    this.ui.drawButton(ctx, {
+      id: 'ev_back',
+      rect: { x: 14, y: 24, w: 66, h: 44 },
+      label: '返回',
+      bgTop: '#94A3B8',
+      bgBottom: '#475569',
+      lipColor: '#1E293B',
+      outlineColor: '#E2E8F0',
+      textColor: '#FFFFFF',
+      fontSize: 14,
+      radius: 12,
+      onClick: () => {
+        this.platform.playSound('click');
+        this.core.closeEvents();
+      },
+    });
+
+    drawOutlinedText(
+      ctx,
+      '今日活动',
+      cx,
+      44,
+      '900 21px system-ui, "PingFang SC", sans-serif',
+      '#FDE047',
+      '#3B1A08',
+      4,
+    );
+    drawFittedText(
+      ctx,
+      '每天 0 点刷新 · 签到/订单/怪物理/周赛',
+      cx,
+      63,
+      w - 80,
+      '700 9.5px system-ui, "PingFang SC", sans-serif',
+      '#FDBA74',
+      'center',
+    );
+
+    ctx.strokeStyle = 'rgba(253, 224, 71, 0.24)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(20, 72);
+    ctx.lineTo(w - 20, 72);
+    ctx.stroke();
+
+    const cardW = w - 32;
+    const cardH = 136;
+    const cardX = 16;
+    const startY = 80;
+    const gap = 10;
+
+    const drawCardBase = (
+      y: number,
+      pill: string,
+      pillColor: string,
+      title: string,
+      desc: string,
+      meta: string,
+      metaColor: string,
+    ) => {
+      roundRectPath(ctx, cardX, y + 3, cardW, cardH, 16);
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
+      ctx.fill();
+
+      roundRectPath(ctx, cardX, y, cardW, cardH, 16);
+      const cardGrad = ctx.createLinearGradient(cardX, y, cardX, y + cardH);
+      cardGrad.addColorStop(0, '#3B1A08');
+      cardGrad.addColorStop(1, '#241006');
+      ctx.fillStyle = cardGrad;
+      ctx.fill();
+      ctx.save();
+      ctx.globalAlpha = 0.78;
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = pillColor;
+      ctx.stroke();
+      ctx.restore();
+
+      // 顶部内高光，和主标题牌/工坊卡片保持同一质感
+      roundRectPath(ctx, cardX + 4, y + 4, cardW - 8, cardH - 8, 13);
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = 'rgba(255, 251, 235, 0.07)';
+      ctx.stroke();
+
+      ctx.font = '900 10px system-ui, "PingFang SC", sans-serif';
+      const pillW = Math.min(96, 18 + pill.length * 10);
+      roundRectPath(ctx, cardX + 10, y + 9, pillW, 18, 9);
+      ctx.fillStyle = pillColor;
+      ctx.fill();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(pill, cardX + 10 + pillW / 2, y + 18);
+
+      drawFittedText(
+        ctx,
+        title,
+        cardX + 10,
+        y + 43,
+        cardW - 20,
+        '900 15px system-ui, "PingFang SC", sans-serif',
+        '#FFFBEB',
+        'left',
+      );
+      drawFittedText(
+        ctx,
+        desc,
+        cardX + 10,
+        y + 64,
+        cardW - 20,
+        '600 10.5px system-ui, "PingFang SC", sans-serif',
+        '#FDBA74',
+        'left',
+      );
+      drawFittedText(
+        ctx,
+        meta,
+        cardX + 10,
+        y + 82,
+        cardW - 20,
+        '700 9.5px system-ui, "PingFang SC", sans-serif',
+        metaColor,
+        'left',
+      );
+    };
+
+    const drawCardCta = (
+      id: string,
+      y: number,
+      label: string,
+      colorTop: string,
+      colorBottom: string,
+      lipColor: string,
+      onClick: () => void,
+      disabled = false,
+    ) => {
+      this.ui.drawButton(ctx, {
+        id,
+        rect: { x: cardX + 10, y: y + 96, w: cardW - 20, h: 34 },
+        label,
+        bgTop: disabled ? '#64748B' : colorTop,
+        bgBottom: disabled ? '#334155' : colorBottom,
+        lipColor: disabled ? '#1E293B' : lipColor,
+        outlineColor: disabled ? 'rgba(203, 213, 225, 0.5)' : '#FFFBEB',
+        textColor: disabled ? '#CBD5E1' : '#FFFFFF',
+        fontSize: 12.5,
+        radius: 16,
+        glossy: !disabled,
+        disabled,
+        onClick,
+      });
+    };
+
+    // 1) 每日签到（打开 7 天签到面板）
+    const signinClaimed = this.core.signinState.claimedToday;
+    const signinStreak = this.core.signinState.streakDays;
+    const signinTitle = this.core.getActiveTitle();
+    drawCardBase(
+      startY,
+      '每日签到',
+      '#34D399',
+      signinClaimed ? '今日已签到' : '每日披萨签到',
+      `当前称号：${signinTitle.name} · 连续签到 ${signinStreak} 天`,
+      signinClaimed ? '明天继续 · 签到解锁外观/称号' : '今日奖励待领取 · 签到解锁外观/称号',
+      '#6EE7B7',
+    );
+    drawCardCta(
+      'ev_signin',
+      startY,
+      signinClaimed ? '查看签到奖励' : '立即签到',
+      '#34D399',
+      '#059669',
+      '#064E3B',
+      () => {
+        this.platform.playSound('click');
+        this.core.trackEvent('events_card_click', { card: 'signin' });
+        this.core.openSigninModal();
+      },
+    );
+
+    // 2) 每日订单
+    const orderInfo = this.core.getTodayChallengeInfo();
+    const orderClaimed = this.core.dailyState.claimed;
+    drawCardBase(
+      startY + (cardH + gap),
+      '每日订单',
+      '#8B5CF6',
+      orderInfo.title,
+      orderInfo.tag,
+      orderClaimed
+        ? `连续完成 ${this.core.dailyState.streakDays} 天 · 今日已领`
+        : `目标 ${orderInfo.targetHeight} 层 · 首通随机道具 ×1`,
+      '#C4B5FD',
+    );
+    drawCardCta(
+      'ev_daily_order',
+      startY + (cardH + gap),
+      orderClaimed ? '今日已完成' : '开始今日订单',
+      '#A78BFA',
+      '#7C3AED',
+      '#4C1D95',
+      () => {
+        this.platform.playSound('click');
+        this.core.trackEvent('events_card_click', { card: 'order' });
+        this.core.startDailyChallenge();
+      },
+      orderClaimed,
+    );
+
+    // 3) 今日怪物理
+    const todayLab = this.core.getTodayLabRecipe();
+    const labPlays = this.core.labDaily.plays;
+    drawCardBase(
+      startY + 2 * (cardH + gap),
+      '今日怪物理',
+      '#F59E0B',
+      todayLab.recipe.name,
+      todayLab.recipe.desc,
+      labPlays > 0 ? `今日已玩 ${labPlays} 次 · 不计入榜单` : '每日限定怪物理 · 不计入榜单',
+      '#FDE68A',
+    );
+    drawCardCta(
+      'ev_today_lab',
+      startY + 2 * (cardH + gap),
+      '开始怪物理',
+      '#FB923C',
+      '#EA580C',
+      '#9A3412',
+      () => {
+        this.platform.playSound('click');
+        this.core.trackEvent('events_card_click', { card: 'lab' });
+        this.core.startTodayLabRecipe();
+      },
+    );
+
+    // 4) 本周主题挑战
+    const weekly = this.core.getWeeklyChallengeInfo();
+    const weeklyPlays = this.core.weeklyState.plays;
+    const weeklyBest = this.core.weeklyState.bestScore;
+    drawCardBase(
+      startY + 3 * (cardH + gap),
+      '本周主题',
+      '#38BDF8',
+      weekly.themeName,
+      weekly.tag,
+      `${weekly.weekKey} · 已玩 ${weeklyPlays} 次 · 最佳 ${weeklyBest} 分`,
+      '#7DD3FC',
+    );
+    drawCardCta(
+      'ev_week',
+      startY + 3 * (cardH + gap),
+      '开始本周挑战',
+      '#38BDF8',
+      '#0284C7',
+      '#075985',
+      () => {
+        this.platform.playSound('click');
+        this.core.trackEvent('events_card_click', { card: 'week' });
+        this.core.startWeeklyChallenge();
+      },
+    );
+
+    ctx.restore();
   }
 
   private drawStageSelectScreen(ctx: CanvasRenderingContext2D): void {
@@ -1861,6 +2156,7 @@ export class GameRenderer {
     const w = LOGICAL_WIDTH;
     const h = LOGICAL_HEIGHT;
     const cx = w / 2;
+    const isSkins = this.core.catalogTab === 'SKINS';
 
     ctx.save();
     this.fillViewport(ctx, 'rgba(18, 9, 4, 0.92)');
@@ -1882,7 +2178,7 @@ export class GameRenderer {
 
     drawOutlinedText(
       ctx,
-      '披萨风味图鉴',
+      isSkins ? '披萨外观' : '披萨风味图鉴',
       cx + 8,
       46,
       '900 19px system-ui, "PingFang SC", sans-serif',
@@ -1892,9 +2188,10 @@ export class GameRenderer {
     );
 
     const unlockedCount = this.core.unlockedFlavors.filter(Boolean).length;
+    const unlockedSkinCount = PIZZA_SKINS.filter((s) => this.core.unlockedPizzaSkins[s.id]).length;
     drawOutlinedText(
       ctx,
-      `${unlockedCount}/${PIZZA_FLAVORS.length}`,
+      isSkins ? `${unlockedSkinCount}/${PIZZA_SKINS.length}` : `${unlockedCount}/${PIZZA_FLAVORS.length}`,
       w - 16,
       46,
       '900 14px system-ui, sans-serif',
@@ -1903,6 +2200,47 @@ export class GameRenderer {
       3,
       'right',
     );
+
+    // 风味 / 外观切换
+    const tabW = 88;
+    const tabH = 30;
+    const tabY = 66;
+    this.ui.drawButton(ctx, {
+      id: 'cat_tab_flavors',
+      rect: { x: cx - tabW - 4, y: tabY, w: tabW, h: tabH },
+      label: '风味',
+      bgTop: isSkins ? '#451A03' : '#FB923C',
+      bgBottom: isSkins ? '#2A1409' : '#EA580C',
+      lipColor: '#1A0A03',
+      textColor: isSkins ? '#FDE68A' : '#FFFFFF',
+      fontSize: 13,
+      radius: 10,
+      onClick: () => {
+        this.platform.playSound('click');
+        this.core.setCatalogTab('FLAVORS');
+      },
+    });
+    this.ui.drawButton(ctx, {
+      id: 'cat_tab_skins',
+      rect: { x: cx + 4, y: tabY, w: tabW, h: tabH },
+      label: '外观',
+      bgTop: isSkins ? '#FB923C' : '#451A03',
+      bgBottom: isSkins ? '#EA580C' : '#2A1409',
+      lipColor: '#1A0A03',
+      textColor: isSkins ? '#FFFFFF' : '#FDE68A',
+      fontSize: 13,
+      radius: 10,
+      onClick: () => {
+        this.platform.playSound('click');
+        this.core.setCatalogTab('SKINS');
+      },
+    });
+
+    if (isSkins) {
+      this.drawCatalogSkins(ctx, w, cx);
+      ctx.restore();
+      return;
+    }
 
     const orderedFlavors = PIZZA_FLAVORS.map((flavor, idx) => ({ flavor, idx })).sort(
       (a, b) => a.flavor.unlockStage - b.flavor.unlockStage || a.idx - b.idx,
@@ -1913,9 +2251,9 @@ export class GameRenderer {
     pageFlavors.forEach(({ flavor, idx: globalIdx }, i) => {
       const unlocked = this.core.unlockedFlavors[globalIdx];
       const cardX = 18;
-      const cardY = 86 + i * 154;
+      const cardY = 108 + i * 144;
       const cardW = w - 36;
-      const cardH = 140;
+      const cardH = 132;
 
       roundRectPath(ctx, cardX, cardY, cardW, cardH, 16);
       ctx.fillStyle = unlocked ? '#2A1409' : '#1B110C';
@@ -2023,6 +2361,174 @@ export class GameRenderer {
     });
 
     ctx.restore();
+  }
+
+  /** 图鉴的「外观」分页：累计签到解锁 + 装备披萨外观。 */
+  private drawCatalogSkins(ctx: CanvasRenderingContext2D, w: number, cx: number): void {
+    const totalSignins = this.core.signinState.totalSignins;
+    const rowH = 94;
+    const rowX = 18;
+    const rowW = w - 36;
+
+    PIZZA_SKINS.forEach((skin, idx) => {
+      const rowY = 108 + idx * 102;
+      const unlocked = Boolean(this.core.unlockedPizzaSkins[skin.id]);
+      const selected = this.core.selectedPizzaSkin === skin.id;
+      const eligible = totalSignins >= skin.priceDays;
+      const remaining = Math.max(0, skin.priceDays - totalSignins);
+
+      roundRectPath(ctx, rowX, rowY, rowW, rowH, 14);
+      ctx.fillStyle = selected ? 'rgba(6, 78, 59, 0.55)' : unlocked ? '#2A1409' : '#1B110C';
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = selected ? '#34D399' : unlocked ? '#F59E0B' : '#57534E';
+      ctx.stroke();
+
+      // 披萨预览（锁定时降低透明度，但仍可看到外观配色）
+      const sprite = this.resources.getPizzaSprite(0, skin);
+      ctx.save();
+      if (!unlocked) ctx.globalAlpha = 0.35;
+      ctx.drawImage(sprite.canvas, rowX + 10, rowY + 21, 104, 50);
+      ctx.restore();
+      if (!unlocked) {
+        drawOutlinedText(
+          ctx,
+          eligible ? '可解锁' : '待解锁',
+          rowX + 62,
+          rowY + 47,
+          '800 10px system-ui, "PingFang SC", sans-serif',
+          eligible ? '#6EE7B7' : '#E5E7EB',
+          '#1A0A03',
+          2,
+        );
+      }
+
+      const infoX = rowX + 126;
+      const infoW = rowW - 126 - 94;
+      drawFittedText(
+        ctx,
+        skin.name,
+        infoX,
+        rowY + 25,
+        infoW,
+        '900 14px system-ui, "PingFang SC", sans-serif',
+        unlocked ? '#FFFBEB' : '#9CA3AF',
+        'left',
+      );
+      drawFittedText(
+        ctx,
+        skin.tagline,
+        infoX,
+        rowY + 46,
+        infoW,
+        '600 10px system-ui, "PingFang SC", sans-serif',
+        unlocked ? '#FDBA74' : '#78716C',
+        'left',
+      );
+
+      let statusText: string;
+      let statusColor: string;
+      if (selected) {
+        statusText = '已解锁';
+        statusColor = '#6EE7B7';
+      } else if (unlocked) {
+        statusText = '已解锁';
+        statusColor = '#FDE68A';
+      } else if (eligible) {
+        statusText = `签到 ${skin.priceDays} 天解锁`;
+        statusColor = '#6EE7B7';
+      } else {
+        statusText = `累计签到 ${skin.priceDays} 天`;
+        statusColor = '#94A3B8';
+      }
+      drawFittedText(
+        ctx,
+        statusText,
+        infoX,
+        rowY + 70,
+        infoW,
+        '700 10px system-ui, "PingFang SC", sans-serif',
+        statusColor,
+        'left',
+      );
+
+      let label = '';
+      let bgTop = '#78350F';
+      let bgBottom = '#451A03';
+      let disabled = false;
+      let onClick = () => {};
+      if (selected) {
+        label = '使用中';
+        bgTop = '#059669';
+        bgBottom = '#047857';
+        disabled = true;
+      } else if (unlocked) {
+        label = '装备';
+        bgTop = '#FB923C';
+        bgBottom = '#EA580C';
+        onClick = () => {
+          this.platform.playSound('click');
+          this.core.selectPizzaSkin(skin.id);
+        };
+      } else if (eligible) {
+        label = '解锁';
+        bgTop = '#34D399';
+        bgBottom = '#059669';
+        onClick = () => {
+          this.platform.playSound('click');
+          this.core.unlockPizzaSkin(skin.id);
+        };
+      } else {
+        label = `还差${remaining}天`;
+        disabled = true;
+      }
+
+      this.ui.drawButton(ctx, {
+        id: `cat_skin_${skin.id}`,
+        rect: { x: rowX + rowW - 94, y: rowY + 26, w: 80, h: 40 },
+        label,
+        bgTop,
+        bgBottom,
+        lipColor: '#1A0A03',
+        outlineColor: selected ? '#A7F3D0' : 'rgba(253, 224, 71, 0.5)',
+        textColor: disabled && !selected ? '#CBD5E1' : '#FFFFFF',
+        fontSize: 12,
+        radius: 11,
+        disabled,
+        onClick,
+      });
+    });
+
+    const unlockedSkinCount = PIZZA_SKINS.filter((s) => this.core.unlockedPizzaSkins[s.id]).length;
+    const anyLocked = unlockedSkinCount < PIZZA_SKINS.length;
+    drawFittedText(
+      ctx,
+      `累计签到 ${totalSignins} 天 · 已解锁 ${unlockedSkinCount}/${PIZZA_SKINS.length} 款外观`,
+      cx,
+      546,
+      w - 40,
+      '700 10.5px system-ui, "PingFang SC", sans-serif',
+      '#FDE68A',
+      'center',
+    );
+
+    this.ui.drawButton(ctx, {
+      id: 'cat_skin_signin',
+      rect: { x: cx - 86, y: 568, w: 172, h: 48 },
+      label: anyLocked ? '去签到解锁外观' : '全部外观已解锁',
+      bgTop: anyLocked ? '#F59E0B' : '#64748B',
+      bgBottom: anyLocked ? '#D97706' : '#334155',
+      lipColor: anyLocked ? '#78350F' : '#1E293B',
+      outlineColor: '#FEF3C7',
+      textColor: '#FFFFFF',
+      fontSize: 14,
+      radius: 14,
+      disabled: !anyLocked,
+      onClick: () => {
+        this.platform.playSound('click');
+        this.core.openSigninModal();
+      },
+    });
   }
 
   private drawPlayingHUD(ctx: CanvasRenderingContext2D): void {
@@ -2296,6 +2802,35 @@ export class GameRenderer {
       }
     }
 
+    // 好友挑战/订单目标横幅：开局就能看到要追的纪录
+    const challengeBanner = this.core.challengeTarget;
+    if (challengeBanner && !this.core.isCollapsing) {
+      const isDailyBanner = this.core.activeModeName.startsWith('今日订单');
+      const opponent = this.core.challengeOpponentAlias || '好友';
+      const scorePart = challengeBanner.score > 0 ? ` / ${challengeBanner.score} 分` : '';
+      const bannerLabel = isDailyBanner
+        ? `订单目标 ${challengeBanner.height} 层 · 达成领随机道具`
+        : `${opponent} 的纪录 ${challengeBanner.height} 层${scorePart} · 超过它`;
+      const bannerW = 224;
+      const bannerY = 198;
+      roundRectPath(ctx, cx - bannerW / 2, bannerY, bannerW, 22, 11);
+      ctx.fillStyle = isDailyBanner ? 'rgba(69, 26, 3, 0.9)' : 'rgba(49, 46, 129, 0.9)';
+      ctx.fill();
+      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = isDailyBanner ? '#F59E0B' : '#A78BFA';
+      ctx.stroke();
+      drawFittedText(
+        ctx,
+        bannerLabel,
+        cx,
+        bannerY + 11,
+        bannerW - 16,
+        '800 10px system-ui, "PingFang SC", sans-serif',
+        isDailyBanner ? '#FDE68A' : '#EDE9FE',
+        'center',
+      );
+    }
+
     // 左侧重心平衡仪（保持原来的固定位置不变：紧随左侧顶层胶囊之后）
     const balanceY = leftPillY > 114 ? leftPillY + 4 : 114;
     if (this.core.stack.length >= 2) {
@@ -2380,8 +2915,8 @@ export class GameRenderer {
         });
       }
 
-      // 第一关「新手试营业」专属交互教学卡片（稳居餐盘下方实木桌面区）
-      if (this.core.activeStage?.id === 1 && this.core.stageGuideBanner) {
+      // 新手/新机制教学卡片（第 1、6、11、16 关；稳居餐盘下方实木桌面区）
+      if (this.core.activeStage && this.core.stageGuideBanner) {
         const banner = this.core.stageGuideBanner;
         const cardX = 16;
         const cardY = 588;
@@ -3394,180 +3929,106 @@ export class GameRenderer {
       4,
     );
 
-    // 1) 今日怪物理局 Hero 卡 (y=76..150)
-    const todayLab = this.core.getTodayLabRecipe();
-    const todayPlays = this.core.labDaily.plays;
-    const heroX = 18;
-    const heroY = 76;
-    const heroW = w - 36;
-    const heroH = 74;
-
-    roundRectPath(ctx, heroX, heroY, heroW, heroH, 16);
-    const heroGrad = ctx.createLinearGradient(heroX, heroY, heroX + heroW, heroY + heroH);
-    heroGrad.addColorStop(0, '#451A03');
-    heroGrad.addColorStop(1, '#2A1205');
-    ctx.fillStyle = heroGrad;
-    ctx.fill();
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = todayLab.recipe.accent;
-    ctx.stroke();
-
-    roundRectPath(ctx, heroX + 12, heroY + 10, 74, 18, 6);
-    ctx.fillStyle = todayLab.recipe.accent;
-    ctx.fill();
-    ctx.font = '900 10px system-ui, "PingFang SC", sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#1E1109';
-    ctx.fillText('今日怪物理', heroX + 49, heroY + 19);
-
-    drawFittedText(
-      ctx,
-      todayLab.recipe.name,
-      heroX + 94,
-      heroY + 19,
-      heroW - 210,
-      '900 14px system-ui, "PingFang SC", sans-serif',
-      '#FFFBEB',
-      'left',
-    );
-
-    drawFittedText(
-      ctx,
-      todayLab.recipe.desc,
-      heroX + 12,
-      heroY + 42,
-      heroW - 128,
-      '700 11px system-ui, "PingFang SC", sans-serif',
-      '#FDE68A',
-      'left',
-    );
-
-    ctx.font = '700 10px system-ui, "PingFang SC", sans-serif';
-    ctx.textAlign = 'left';
-    ctx.fillStyle = '#FDBA74';
-    ctx.fillText(
-      todayPlays > 0 ? `今日已玩 ${todayPlays} 次 · 不计入榜单` : '每日限定怪物理 · 不计入榜单',
-      heroX + 12,
-      heroY + 60,
-    );
+    // 顶部双 Tab：配方创作 / 厨艺大赛，避免工坊一次堆太多内容
+    const tabY = 76;
+    const tabH = 38;
+    const tabGap = 8;
+    const tabW = (w - 36 - tabGap) / 2;
+    const tabX = 18;
+    const isRecipesTab = this.core.labTab === 'RECIPES';
 
     this.ui.drawButton(ctx, {
-      id: 'lab_today_play',
-      rect: { x: heroX + heroW - 104, y: heroY + 15, w: 92, h: 44 },
-      label: todayPlays > 0 ? '再玩一次' : '一键开玩',
-      bgTop: '#FB923C',
-      bgBottom: '#EA580C',
-      lipColor: '#9A3412',
-      outlineColor: '#FEF3C7',
+      id: 'lab_tab_recipes',
+      rect: { x: tabX, y: tabY, w: tabW, h: tabH },
+      label: '配方创作',
+      bgTop: isRecipesTab ? '#FBBF24' : '#2D1408',
+      bgBottom: isRecipesTab ? '#D97706' : '#1A0B04',
+      lipColor: isRecipesTab ? '#78350F' : '#160903',
+      outlineColor: isRecipesTab ? '#FEF3C7' : 'rgba(253, 224, 71, 0.28)',
+      textColor: isRecipesTab ? '#3B1A08' : '#D6D3D1',
       fontSize: 13,
       radius: 12,
       onClick: () => {
         this.platform.playSound('click');
-        this.core.startTodayLabRecipe();
+        this.core.setLabTab('RECIPES');
       },
     });
 
-    // 2) 特色配方卡横滑列表 (y=158..330)
+    this.ui.drawButton(ctx, {
+      id: 'lab_tab_codes',
+      rect: { x: tabX + tabW + tabGap, y: tabY, w: tabW, h: tabH },
+      label: '厨艺大赛',
+      bgTop: !isRecipesTab ? '#8B5CF6' : '#2D1408',
+      bgBottom: !isRecipesTab ? '#6D28D9' : '#1A0B04',
+      lipColor: !isRecipesTab ? '#4C1D95' : '#160903',
+      outlineColor: !isRecipesTab ? '#EDE9FE' : 'rgba(253, 224, 71, 0.28)',
+      textColor: !isRecipesTab ? '#FFFFFF' : '#D6D3D1',
+      fontSize: 13,
+      radius: 12,
+      onClick: () => {
+        this.platform.playSound('click');
+        this.core.setLabTab('CODES');
+      },
+    });
+
+    if (this.core.labTab === 'RECIPES') {
+    // 2) 特色配方 2x2 平铺（下方空间足够，不做横滑/翻页）
     const cards = this.core.recipeCards;
-    const cardW = 154;
-    const cardH = 142;
-    const cardGap = 10;
-    const vp = this.labRecipeViewport;
-    const maxScroll = Math.max(0, cards.length * (cardW + cardGap) - cardGap - vp.w);
-    this.labRecipeScrollX = Math.max(0, Math.min(maxScroll, this.labRecipeScrollX));
+    const gridX = 18;
+    const gridGapX = 12;
+    const gridGapY = 8;
+    const cardW = (w - 36 - gridGapX) / 2;
+    const cardH = 104;
+    const gridY = 160;
 
     ctx.font = '900 12.5px system-ui, "PingFang SC", sans-serif';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = '#FEF3C7';
-    ctx.fillText('特色配方 · 横滑挑手感', 18, 168);
-
-    this.ui.drawButton(ctx, {
-      id: 'lab_recipe_prev',
-      rect: { x: w - 76, y: 156, w: 26, h: 22 },
-      label: '‹',
-      bgTop: '#78350F',
-      bgBottom: '#451A03',
-      lipColor: '#260E02',
-      outlineColor: '#F59E0B',
-      fontSize: 14,
-      radius: 6,
-      disabled: this.labRecipeScrollX <= 1,
-      onClick: () => {
-        this.platform.playSound('click');
-        this.labRecipeScrollX = Math.max(0, this.labRecipeScrollX - (cardW + cardGap));
-      },
-    });
-
-    this.ui.drawButton(ctx, {
-      id: 'lab_recipe_next',
-      rect: { x: w - 44, y: 156, w: 26, h: 22 },
-      label: '›',
-      bgTop: '#78350F',
-      bgBottom: '#451A03',
-      lipColor: '#260E02',
-      outlineColor: '#F59E0B',
-      fontSize: 14,
-      radius: 6,
-      disabled: this.labRecipeScrollX >= maxScroll - 1,
-      onClick: () => {
-        this.platform.playSound('click');
-        this.labRecipeScrollX = Math.min(maxScroll, this.labRecipeScrollX + (cardW + cardGap));
-      },
-    });
-
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(vp.x, vp.y, vp.w, vp.h);
-    ctx.clip();
+    ctx.fillText('特色配方 · 八种手感', 18, 140);
 
     cards.forEach((card, idx) => {
-      const cxCard = vp.x + idx * (cardW + cardGap) - this.labRecipeScrollX;
-      const cyCard = vp.y + 2;
-      if (cxCard + cardW < vp.x || cxCard > vp.x + vp.w) return;
+      const col = idx % 2;
+      const row = Math.floor(idx / 2);
+      const cxCard = gridX + col * (cardW + gridGapX);
+      const cyCard = gridY + row * (cardH + gridGapY);
 
-      const visLeft = Math.max(vp.x, cxCard);
-      const visRight = Math.min(vp.x + vp.w, cxCard + cardW);
-      if (visRight - visLeft > 10) {
-        this.ui.registerButton({
-          id: `lab_recipe_card_${idx}`,
-          rect: { x: visLeft, y: cyCard, w: visRight - visLeft, h: cardH },
-          label: '',
-          bgTop: '',
-          bgBottom: '',
-          lipColor: '',
-          onClick: () => {
-            this.platform.playSound('click');
-            this.core.startRecipeCard(card);
-          },
-        });
-      }
+      this.ui.registerButton({
+        id: `lab_recipe_card_${idx}`,
+        rect: { x: cxCard, y: cyCard, w: cardW, h: cardH },
+        label: '',
+        bgTop: '',
+        bgBottom: '',
+        lipColor: '',
+        onClick: () => {
+          this.platform.playSound('click');
+          this.core.startRecipeCard(card);
+        },
+      });
 
-      roundRectPath(ctx, cxCard, cyCard, cardW, cardH, 14);
+      roundRectPath(ctx, cxCard, cyCard, cardW, cardH, 12);
       ctx.fillStyle = '#2A1409';
       ctx.fill();
       ctx.lineWidth = 1.8;
       ctx.strokeStyle = card.accent;
       ctx.stroke();
 
-      // 色块图标 + 名称
-      roundRectPath(ctx, cxCard + 10, cyCard + 10, 26, 26, 8);
+      roundRectPath(ctx, cxCard + 9, cyCard + 8, 24, 24, 8);
       ctx.fillStyle = card.accent;
       ctx.fill();
-      ctx.font = '900 12px system-ui, "PingFang SC", sans-serif';
+      ctx.font = '900 11px system-ui, "PingFang SC", sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillStyle = '#1E1109';
-      ctx.fillText(card.name.slice(0, 1), cxCard + 23, cyCard + 23);
+      ctx.fillText(card.name.slice(0, 1), cxCard + 21, cyCard + 20);
 
       drawFittedText(
         ctx,
         card.name,
-        cxCard + 42,
-        cyCard + 23,
-        cardW - 52,
-        '900 13.5px system-ui, "PingFang SC", sans-serif',
+        cxCard + 38,
+        cyCard + 20,
+        cardW - 46,
+        '900 12.5px system-ui, "PingFang SC", sans-serif',
         '#FFFBEB',
         'left',
       );
@@ -3575,22 +4036,21 @@ export class GameRenderer {
       drawWrappedText(
         ctx,
         card.desc,
-        cxCard + 10,
-        cyCard + 54,
-        cardW - 20,
-        16,
-        '600 11px system-ui, "PingFang SC", sans-serif',
+        cxCard + 9,
+        cyCard + 40,
+        cardW - 18,
+        12,
+        '600 9.5px system-ui, "PingFang SC", sans-serif',
         '#E7E5E4',
         'left',
         2,
       );
 
-      // 底部视觉开玩按钮（交互由卡片整卡热区响应，同时保留按钮外观与点击）
-      const playX = cxCard + 10;
-      const playY = cyCard + cardH - 38;
-      const playW = cardW - 20;
-      const playH = 28;
-      roundRectPath(ctx, playX, playY, playW, playH, 9);
+      const playX = cxCard + 9;
+      const playY = cyCard + 72;
+      const playW = cardW - 18;
+      const playH = 25;
+      roundRectPath(ctx, playX, playY, playW, playH, 8);
       const pGrad = ctx.createLinearGradient(playX, playY, playX, playY + playH);
       pGrad.addColorStop(0, '#FB923C');
       pGrad.addColorStop(1, '#EA580C');
@@ -3600,20 +4060,22 @@ export class GameRenderer {
       ctx.strokeStyle = '#FEF3C7';
       ctx.stroke();
 
-      ctx.font = '900 12px system-ui, "PingFang SC", sans-serif';
+      ctx.font = '900 11px system-ui, "PingFang SC", sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillStyle = '#FFFFFF';
       ctx.fillText('开玩', playX + playW / 2, playY + playH / 2);
     });
+    }
 
-    ctx.restore();
+    if (this.core.labTab === 'CODES') {    }
 
-    // 3) 热门挑战码榜单 (y=340..596)
+    if (this.core.labTab === 'CODES') {
+    // 3) 热门挑战码榜单
     const hotX = 18;
-    const hotY = 340;
+    const hotY = 130;
     const hotW = w - 36;
-    const hotH = 256;
+    const hotH = 460;
     roundRectPath(ctx, hotX, hotY, hotW, hotH, 16);
     ctx.fillStyle = '#2A1409';
     ctx.fill();
@@ -3624,7 +4086,7 @@ export class GameRenderer {
     const hotRes = this.core.hotLabResult;
     const hotStatus = hotRes?.status ?? (this.platform.cloudLeaderboardEnabled() ? 'ok' : 'disabled');
     const hotList = this.core.getHotLabDisplayEntries();
-    const pageSize = 4;
+    const pageSize = 6;
     const totalPages = Math.max(1, Math.ceil(hotList.length / pageSize));
     const page = Math.max(0, Math.min(totalPages - 1, this.core.hotLabPage));
     if (this.core.hotLabPage !== page) this.core.hotLabPage = page;
@@ -3693,9 +4155,9 @@ export class GameRenderer {
     const bannerText = this.core.hotLabLoading
       ? '正在加载热门挑战码…'
       : hotStatus === 'disabled'
-        ? '云端未开通，当前展示本地记录'
+        ? '云端未开通，展示本地发布 + 官方精选'
         : hotStatus === 'error'
-          ? hotRes?.message || '加载失败，请点击刷新重试'
+          ? '热门码加载失败，当前展示官方精选'
           : '';
 
     let listTop = hotY + 38;
@@ -3717,7 +4179,7 @@ export class GameRenderer {
     if (pageItems.length === 0) {
       drawFittedText(
         ctx,
-        '暂无热门记录，去「高级调参」发布第一张配方吧！',
+        '暂无热门记录，去「独家配方」发布第一张配方吧！',
         cx,
         listTop + (hotY + hotH - listTop) / 2 - 4,
         hotW - 36,
@@ -3733,7 +4195,9 @@ export class GameRenderer {
         const rx = hotX + 10;
         const rw = hotW - 20;
         const likeBtnW = 58;
-        const playAreaW = rw - likeBtnW - 6;
+        const remixBtnW = 34;
+        const btnGap = 4;
+        const playAreaW = rw - likeBtnW - remixBtnW - btnGap * 2;
         const liked = entry.likedByMe || this.core.isLabCodeLiked(entry.code);
 
         this.ui.registerButton({
@@ -3773,9 +4237,16 @@ export class GameRenderer {
         ctx.fillStyle = '#FDBA74';
         ctx.fillText(`@${entry.alias}`, rx + playAreaW - 8, ry + 14);
 
+        const remixSource = entry.desc?.startsWith('改编自')
+          ? entry.desc.replace(/^改编自\s*/, '').trim()
+          : '';
         drawFittedText(
           ctx,
-          `${entry.code} · ${entry.plays}次游玩`,
+          entry.official
+            ? `${entry.code} · 官方精选${entry.weekFeatured ? ' · 本周新' : ''}`
+            : `${entry.code} · ${entry.plays}次游玩${
+                remixSource ? ` · 改编自 ${remixSource}` : entry.remixOf ? ' · 改编' : ''
+              }`,
           rx + 10,
           ry + 31,
           playAreaW - 20,
@@ -3785,56 +4256,99 @@ export class GameRenderer {
         );
 
         this.ui.drawButton(ctx, {
-          id: `lab_hot_like_${idx}`,
-          rect: { x: rx + playAreaW + 6, y: ry + 4, w: likeBtnW, h: rowH - 8 },
-          label: `♥ ${entry.likes}`,
-          bgTop: liked ? '#FB7185' : '#78350F',
-          bgBottom: liked ? '#E11D48' : '#451A03',
-          lipColor: liked ? '#881337' : '#260E02',
-          outlineColor: liked ? '#FECDD3' : 'rgba(253, 224, 71, 0.35)',
-          textColor: liked ? '#FFFFFF' : '#FDE68A',
-          fontSize: 11.5,
-          radius: 10,
+          id: `lab_hot_remix_${idx}`,
+          rect: { x: rx + playAreaW + btnGap, y: ry + 4, w: remixBtnW, h: rowH - 8 },
+          label: '改',
+          bgTop: '#A78BFA',
+          bgBottom: '#7C3AED',
+          lipColor: '#4C1D95',
+          outlineColor: '#EDE9FE',
+          textColor: '#FFFFFF',
+          fontSize: 12,
+          radius: 9,
           onClick: () => {
             this.platform.playSound('click');
-            void this.core.likeHotLabCode(entry);
+            this.core.remixHotLabEntry(entry);
           },
         });
+
+        if (entry.official) {
+          roundRectPath(ctx, rx + playAreaW + btnGap + remixBtnW + btnGap, ry + 4, likeBtnW, rowH - 8, 10);
+          ctx.fillStyle = 'rgba(245, 158, 11, 0.16)';
+          ctx.fill();
+          ctx.lineWidth = 1.2;
+          ctx.strokeStyle = 'rgba(253, 224, 71, 0.55)';
+          ctx.stroke();
+          drawFittedText(
+            ctx,
+            '官方',
+            rx + playAreaW + btnGap + remixBtnW + btnGap + likeBtnW / 2,
+            ry + rowH / 2,
+            likeBtnW - 6,
+            '900 11px system-ui, "PingFang SC", sans-serif',
+            '#FDE68A',
+            'center',
+          );
+        } else {
+          this.ui.drawButton(ctx, {
+            id: `lab_hot_like_${idx}`,
+            rect: {
+              x: rx + playAreaW + btnGap + remixBtnW + btnGap,
+              y: ry + 4,
+              w: likeBtnW,
+              h: rowH - 8,
+            },
+            label: `♥ ${entry.likes}`,
+            bgTop: liked ? '#FB7185' : '#78350F',
+            bgBottom: liked ? '#E11D48' : '#451A03',
+            lipColor: liked ? '#881337' : '#260E02',
+            outlineColor: liked ? '#FECDD3' : 'rgba(253, 224, 71, 0.35)',
+            textColor: liked ? '#FFFFFF' : '#FDE68A',
+            fontSize: 11.5,
+            radius: 10,
+            onClick: () => {
+              this.platform.playSound('click');
+              void this.core.likeHotLabCode(entry);
+            },
+          });
+        }
       });
     }
+    }
 
-    // 4) 底部 Dock (y=608..652，与标题页一致不越界不遮挡)
-    const halfDockW = (w - 48) / 2;
-    this.ui.drawButton(ctx, {
-      id: 'lab_enter_code',
-      rect: { x: 18, y: 608, w: halfDockW, h: 44 },
-      label: '输入挑战码',
-      bgTop: '#60A5FA',
-      bgBottom: '#2563EB',
-      lipColor: '#1E3A8A',
-      fontSize: 13,
-      radius: 12,
-      onClick: () => {
-        this.platform.playSound('click');
-        this.core.openCodeInput();
-      },
-    });
-
-    this.ui.drawButton(ctx, {
-      id: 'lab_open_advanced',
-      rect: { x: 30 + halfDockW, y: 608, w: halfDockW, h: 44 },
-      label: '高级调参',
-      bgTop: '#FBBF24',
-      bgBottom: '#D97706',
-      lipColor: '#78350F',
-      outlineColor: '#FEF3C7',
-      fontSize: 13,
-      radius: 12,
-      onClick: () => {
-        this.platform.playSound('click');
-        this.core.setLabViewMode('ADVANCED');
-      },
-    });
+    // 4) 底部 Dock：创作页只留独家配方，厨艺大赛页只留输入挑战码
+    if (this.core.labTab === 'CODES') {
+      this.ui.drawButton(ctx, {
+        id: 'lab_enter_code',
+        rect: { x: 18, y: 608, w: w - 36, h: 44 },
+        label: '输入挑战码',
+        bgTop: '#60A5FA',
+        bgBottom: '#2563EB',
+        lipColor: '#1E3A8A',
+        fontSize: 13,
+        radius: 12,
+        onClick: () => {
+          this.platform.playSound('click');
+          this.core.openCodeInput();
+        },
+      });
+    } else {
+      this.ui.drawButton(ctx, {
+        id: 'lab_open_advanced',
+        rect: { x: 18, y: 608, w: w - 36, h: 44 },
+        label: '独家配方',
+        bgTop: '#FBBF24',
+        bgBottom: '#D97706',
+        lipColor: '#78350F',
+        outlineColor: '#FEF3C7',
+        fontSize: 13,
+        radius: 12,
+        onClick: () => {
+          this.platform.playSound('click');
+          this.core.setLabViewMode('ADVANCED');
+        },
+      });
+    }
 
     ctx.restore();
   }
@@ -3863,7 +4377,7 @@ export class GameRenderer {
 
     drawOutlinedText(
       ctx,
-      '高级调参',
+      '独家配方',
       cx + 12,
       48,
       '900 20px system-ui, "PingFang SC", sans-serif',
@@ -3871,6 +4385,18 @@ export class GameRenderer {
       '#3B1A08',
       4,
     );
+    if (this.core.remixOfCode) {
+      drawFittedText(
+        ctx,
+        `改编自「${this.core.remixSourceName}」 · 发布后进入热门挑战码`,
+        cx,
+        68,
+        w - 40,
+        '700 9.5px system-ui, "PingFang SC", sans-serif',
+        '#C4B5FD',
+        'center',
+      );
+    }
 
     const cfg = this.core.customConfig;
     const activeMode = Math.max(0, Math.min(this.core.presets.length - 1, cfg.labMode ?? 0));
@@ -4136,9 +4662,11 @@ export class GameRenderer {
       radius: 12,
       onClick: () => {
         this.platform.playSound('click');
+        this.core.trackEvent('share_click', { channel: 'challenge_code', code });
         void this.platform
-          .shareChallenge(code, this.core.stack.length || undefined, this.core.score || undefined)
+          .shareChallenge(code, this.core.stack.length || undefined, this.core.score || undefined, this.core.playerAlias)
           .then((ok) => {
+            this.core.trackEvent('share_result', { channel: 'challenge_code', ok: ok ? 1 : 0 });
             this.core.showToast(ok ? `已发起挑战：${code}` : `挑战码：${code}（截图发给好友）`);
           });
       },
@@ -4197,7 +4725,7 @@ export class GameRenderer {
     this.ui.drawButton(ctx, {
       id: 'lab_publish_hot',
       rect: { x: 30 + bottomBtnW, y: 608, w: bottomBtnW, h: 44 },
-      label: '发布到热门',
+      label: this.core.remixOfCode ? '发布改编' : '发布到热门',
       bgTop: '#34D399',
       bgBottom: '#059669',
       lipColor: '#064E3B',
@@ -4749,7 +5277,7 @@ export class GameRenderer {
             item.isMe ? '#6EE7B7' : '#FFFBEB',
             'left',
           );
-          const fallbackMode = tab === 'STAGE' ? '主厨闯关' : tab === 'CHALLENGE' ? '趣味挑战' : '经典无尽';
+          const fallbackMode = tab === 'STAGE' ? '主厨闯关' : tab === 'CHALLENGE' ? '趣味挑战' : '无尽冲分';
           drawFittedText(
             ctx,
             this.core.normalizeModeName(item.modeName || fallbackMode),
@@ -5004,13 +5532,33 @@ export class GameRenderer {
 
     const target = this.core.challengeTarget;
     if (target) {
-      const mine = this.core.stack.length;
-      const diff = mine - target.height;
-      const verdict = diff > 0 ? `超越 ${diff} 层！` : diff === 0 ? '与好友打平' : `落后 ${-diff} 层`;
+      const isDailyTarget = this.core.activeModeName.startsWith('今日订单');
+      const outcome = this.core.getChallengeOutcome();
+      const opponent = this.core.challengeOpponentAlias || '好友';
+      const verdict = isDailyTarget
+        ? this.core.stack.length >= target.height
+          ? '订单达成'
+          : '订单未达成'
+        : outcome === 'win'
+          ? '挑战成功'
+          : outcome === 'lose'
+            ? '挑战失败'
+            : '打平';
       ctx.font = '700 10px system-ui, "PingFang SC", sans-serif';
-      ctx.fillStyle = diff >= 0 ? '#6EE7B7' : '#FDBA74';
+      ctx.fillStyle = isDailyTarget
+        ? this.core.stack.length >= target.height
+          ? '#6EE7B7'
+          : '#FCA5A5'
+        : outcome === 'win'
+          ? '#6EE7B7'
+          : outcome === 'lose'
+            ? '#FCA5A5'
+            : '#FDE68A';
+      const recordLabel = isDailyTarget
+        ? `订单目标 ${target.height} 层`
+        : `${opponent} 的纪录 ${target.height} 层 / ${target.score} 分`;
       ctx.fillText(
-        `好友目标 ${target.height} 层 / ${target.score} 分 · 我 ${mine} 层 · ${verdict}`,
+        `${recordLabel} · 我 ${this.core.stack.length} 层 / ${this.core.score} 分 · ${verdict}`,
         cx,
         my + 198,
       );
@@ -5070,10 +5618,12 @@ export class GameRenderer {
       },
     });
 
+    const isChallengeResult =
+      Boolean(this.core.challengeTarget) && !this.core.activeModeName.startsWith('今日订单');
     this.ui.drawButton(ctx, {
       id: 'go_share_card',
       rect: { x: mx + 34 + halfBtnW, y: btnY, w: halfBtnW, h: 44 },
-      label: '晒成绩卡',
+      label: isChallengeResult ? '回敬好友' : '晒成绩卡',
       bgTop: '#A78BFA',
       bgBottom: '#7C3AED',
       lipColor: '#4C1D95',
@@ -5082,7 +5632,8 @@ export class GameRenderer {
       radius: 12,
       onClick: () => {
         this.platform.playSound('click');
-        this.core.openScoreCard();
+        if (isChallengeResult) this.shareScoreCard(undefined, 'rematch');
+        else this.core.openScoreCard();
       },
     });
     btnY += 52;
@@ -5106,7 +5657,7 @@ export class GameRenderer {
       const tipY = Math.min(LOGICAL_HEIGHT - 16, my + mh + 16);
       drawFittedText(
         ctx,
-        '想自己调一张配方？去趣味工坊 → 高级调参',
+        '想自己调一张配方？去趣味工坊 → 独家配方',
         cx,
         tipY,
         w - 36,
@@ -5120,6 +5671,7 @@ export class GameRenderer {
   }
 
   private buildScoreCardData(): ScoreCardData {
+    const activeTitle = this.core.getActiveTitle();
     return {
       score: this.core.score,
       height: this.core.stack.length,
@@ -5129,6 +5681,17 @@ export class GameRenderer {
       isNewBest: this.core.score > 0 && this.core.score >= this.core.bestScore,
       bestScore: this.core.bestScore,
       alias: this.core.playerAlias,
+      title: activeTitle.rewardDay > 0 ? activeTitle.name : undefined,
+      titleColor: activeTitle.rewardDay > 0 ? activeTitle.color : undefined,
+      challengeOutcome:
+        this.core.challengeTarget && !this.core.activeModeName.startsWith('今日订单')
+          ? this.core.getChallengeOutcome() ?? undefined
+          : undefined,
+      challengeTargetHeight: this.core.challengeTarget?.height,
+      challengeOpponent:
+        !this.core.activeModeName.startsWith('今日订单') && this.core.challengeOpponentAlias
+          ? this.core.challengeOpponentAlias
+          : undefined,
       stars: this.core.scoreCardReturnState === 'ROUND_SUMMARY' ? this.core.lastClearedStars : undefined,
       chefNumber: this.core.chefNumber,
       chefDays: this.core.getChefDays(),
@@ -5327,13 +5890,13 @@ export class GameRenderer {
     ctx.fillText(`连续签到：${this.core.signinState.streakDays} 天 · 累计：${this.core.signinState.totalSignins} 天`, cx, cardY + 62);
 
     const days = [
-      { day: 1, label: '护盾×1' },
-      { day: 2, label: '蜂蜜×1' },
-      { day: 3, label: '护盾×1' },
-      { day: 4, label: '蜂蜜×1' },
-      { day: 5, label: '糖霜×1' },
-      { day: 6, label: '糖霜×1' },
-      { day: 7, label: '全套+新皮肤' },
+      { day: 1, label: '称号·稳塔' },
+      { day: 2, label: '芝士外观' },
+      { day: 3, label: '称号·三日' },
+      { day: 4, label: '火辣外观' },
+      { day: 5, label: '称号·火候' },
+      { day: 6, label: '蔬菜外观' },
+      { day: 7, label: '称号·七日' },
     ];
 
     const startX = cardX + 18;
@@ -5372,6 +5935,17 @@ export class GameRenderer {
         ctx.fillText('✓ 已领', x + colW / 2, y + 58);
       }
     });
+
+    drawFittedText(
+      ctx,
+      `当前称号：${this.core.getActiveTitle().name} · 签到解锁外观/称号`,
+      cx,
+      cardY + 330,
+      cardW - 40,
+      '600 10.5px system-ui, "PingFang SC", sans-serif',
+      '#92400E',
+      'center',
+    );
 
     const claimed = this.core.signinState.claimedToday;
     const btnW = 126;
@@ -5940,10 +6514,15 @@ export class GameRenderer {
   }
 
   /** 成绩卡分享：只带成绩，不带道具/复活/翻倍等任何奖励。 */
-  private shareScoreCard(cardData: ScoreCardData = this.buildScoreCardData()): void {
+  private shareScoreCard(
+    cardData: ScoreCardData = this.buildScoreCardData(),
+    channel = 'score_card',
+  ): void {
+    this.core.trackEvent('share_click', { channel, mode: cardData.modeName });
     void this.platform
       .shareScoreCard(cardData)
       .then((ok) => {
+        this.core.trackEvent('share_result', { channel, ok: ok ? 1 : 0 });
         this.core.showToast(ok ? '已拉起分享，选择好友或群聊' : '分享失败，请稍后重试');
       });
   }

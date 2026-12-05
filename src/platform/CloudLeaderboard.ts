@@ -74,6 +74,13 @@ export interface LabHotEntry {
   likes: number;
   plays: number;
   likedByMe: boolean;
+  /** 官方精选码：云端不可用时作为 fallback，永远置顶。 */
+  official?: boolean;
+  desc?: string;
+  ruleTag?: string;
+  remixOf?: string;
+  weekFeatured?: boolean;
+  targetHeight?: number;
   createdAt?: number;
   updatedAt?: number;
 }
@@ -105,6 +112,7 @@ export interface LabPlayResult {
   plays?: number;
   message?: string;
 }
+
 
 export interface CloudStorageLike {
   get(key: string): string | null;
@@ -303,6 +311,10 @@ export class CloudLeaderboard {
     code: string;
     name: string;
     alias: string;
+    desc?: string;
+    ruleTag?: string;
+    remixOf?: string;
+    targetHeight?: number;
   }): Promise<LabPublishResult> {
     const code = sanitizeChallengeCode(payload.code);
     if (!code) return { ok: false, message: '挑战码格式无效' };
@@ -310,7 +322,15 @@ export class CloudLeaderboard {
     const alias = sanitizeAlias(payload.alias);
 
     if (!this.ensureInit()) {
-      const entry = this.upsertLocalLabCode({ code, name, alias });
+      const entry = this.upsertLocalLabCode({
+        code,
+        name,
+        alias,
+        desc: payload.desc,
+        ruleTag: payload.ruleTag,
+        remixOf: payload.remixOf,
+        targetHeight: payload.targetHeight,
+      });
       return {
         ok: true,
         localOnly: true,
@@ -324,6 +344,10 @@ export class CloudLeaderboard {
       code,
       name,
       alias,
+      desc: payload.desc || '',
+      ruleTag: payload.ruleTag || '',
+      remixOf: payload.remixOf || '',
+      targetHeight: Math.max(0, Math.min(30, Math.floor(Number(payload.targetHeight) || 0))),
     });
     if (!res.ok || !res.data || res.data.ok === false) {
       return { ok: false, message: res.message || res.data?.message || '发布失败' };
@@ -440,7 +464,15 @@ export class CloudLeaderboard {
     this.storage.set(STORAGE_LAB_LOCAL_CODES, JSON.stringify(sorted));
   }
 
-  private upsertLocalLabCode(payload: { code: string; name: string; alias: string }): LabHotEntry {
+  private upsertLocalLabCode(payload: {
+    code: string;
+    name: string;
+    alias: string;
+    desc?: string;
+    ruleTag?: string;
+    remixOf?: string;
+    targetHeight?: number;
+  }): LabHotEntry {
     const list = this.readLocalLabCodes();
     const now = Date.now();
     const existing = list.find((item) => item.code === payload.code);
@@ -456,6 +488,10 @@ export class CloudLeaderboard {
       likes: 0,
       plays: 0,
       likedByMe: this.readLikedCodes().has(payload.code),
+      desc: payload.desc,
+      ruleTag: payload.ruleTag,
+      remixOf: payload.remixOf,
+      targetHeight: payload.targetHeight,
       createdAt: now,
       updatedAt: now,
     };
@@ -548,6 +584,11 @@ function normalizeLabEntry(raw: unknown, likedSet: Set<string>): LabHotEntry {
     likes: clampNumber(item.likes),
     plays: clampNumber(item.plays),
     likedByMe: Boolean(item.likedByMe) || (code ? likedSet.has(code) : false),
+    official: Boolean(item.official),
+    desc: typeof item.desc === 'string' ? item.desc.slice(0, 48) : undefined,
+    ruleTag: typeof item.ruleTag === 'string' ? item.ruleTag.slice(0, 8) : undefined,
+    remixOf: typeof item.remixOf === 'string' ? sanitizeChallengeCode(item.remixOf) : undefined,
+    targetHeight: typeof item.targetHeight === 'number' ? Math.max(0, Math.min(30, Math.floor(item.targetHeight))) : undefined,
     createdAt: typeof item.createdAt === 'number' ? item.createdAt : undefined,
     updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : undefined,
   };
