@@ -144,6 +144,8 @@ export interface IPlatformAdapter {
   getLaunchChallenge(): ChallengeLaunch | null;
   /** 热启动（从后台被分享卡片唤起）时收到挑战信息。 */
   onLaunchChallenge(cb: (launch: ChallengeLaunch) => void): () => void;
+  /** 短震动反馈：Perfect 轻震、倒塌重震；Web 端为无操作。 */
+  vibrate(type?: 'light' | 'medium' | 'heavy'): void;
   /** 游戏圈：微信端且配置了 openlink 时才显示入口。 */
   isGameClubEnabled(): boolean;
   /** 打开游戏圈首页（openlink 在 MP 后台游戏圈基础设置获取）。 */
@@ -779,6 +781,17 @@ export class PlatformAdapter implements IPlatformAdapter {
   public onLaunchChallenge(cb: (launch: ChallengeLaunch) => void): () => void {
     this.launchChallengeCbs.add(cb);
     return () => this.launchChallengeCbs.delete(cb);
+  }
+
+  public vibrate(type: 'light' | 'medium' | 'heavy' = 'light'): void {
+    if (!this.isWeChat || typeof wx === 'undefined') return;
+    const wxApi = wx as WxApi;
+    if (typeof wxApi.vibrateShort !== 'function') return;
+    try {
+      wxApi.vibrateShort({ type });
+    } catch {
+      // 部分机型/设置下震动不可用，静默忽略
+    }
   }
 
   public isGameClubEnabled(): boolean {

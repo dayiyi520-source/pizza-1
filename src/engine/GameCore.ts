@@ -12,7 +12,7 @@ import {
   LOGICAL_HEIGHT,
   LOGICAL_WIDTH,
 } from '../platform/PlatformAdapter';
-import { ANCHOR_FLAVOR_INDEX, PIZZA_FLAVORS } from './ResourceManager';
+import { ANCHOR_FLAVOR_INDEX, PIZZA_FLAVORS, PizzaFlavorMeta } from './ResourceManager';
 
 export type GameState =
   | 'TITLE'
@@ -140,6 +140,8 @@ export interface FallingPizza {
   rotation: number;
   vRot: number;
   missed: boolean;
+  /** 已预判必失：下落途中提前进入慢动作，砸到塔上时爆开。 */
+  doomed?: boolean;
 }
 
 export interface GlazeRing {
@@ -470,6 +472,7 @@ export class GameCore {
     rotation: 0,
     vRot: 0,
     missed: false,
+    doomed: false,
   };
   public glazeRing: GlazeRing | null = null;
   private dropsSinceGlaze = 0;
@@ -495,6 +498,12 @@ export class GameCore {
 
   public isCollapsing = false;
   public collapseTimer = 0;
+  /** 倒塌阶段：0=慢动作下坠，1=整塔炸开散落。 */
+  public collapseStage: 0 | 1 = 0;
+  private collapseSlowMoTimer = 0;
+  private collapseBurstTimer = 0;
+  /** 倒塌方向：+1 右倒，-1 左倒，用于塔身整体倾斜。 */
+  private collapseDir = 1;
   public cameraY = 0;
   public targetCameraY = 0;
   public hitstopTimer = 0;
@@ -1851,6 +1860,10 @@ export class GameCore {
 
     this.isCollapsing = false;
     this.collapseTimer = 0;
+    this.collapseStage = 0;
+    this.collapseSlowMoTimer = 0;
+    this.collapseBurstTimer = 0;
+    this.collapseDir = 1;
     this.fallingPizza.active = false;
     this.fallingPizza.missed = false;
     this.spawnCooldown = 0.25;
@@ -2011,6 +2024,7 @@ export class GameCore {
       rotation: this.swingAngle * 0.6,
       vRot: 0,
       missed: false,
+      doomed: false,
     };
 
     this.totalDrops += 1;
@@ -2034,7 +2048,13 @@ export class GameCore {
   }
 
   public update(rawDt: number): void {
-    const dt = Math.min(rawDt, 0.05);
+    const raw = Math.min(rawDt, 0.05);
+    let dt = raw;
+    // 失败判定瞬间就进入慢动作：披萨缓缓落向塔顶，砸中后再爆开
+    if (this.collapseSlowMoTimer > 0) {
+      this.collapseSlowMoTimer = Math.max(0, this.collapseSlowMoTimer - raw);
+      dt = raw * 0.3;
+    }
     this.elapsedTime += dt;
 
     if (this.toastTimer > 0) {
@@ -2145,7 +2165,7 @@ export class GameCore {
     }
 
     if (this.isCollapsing) {
-      this.updateCollapse(dt);
+      this.updateCollapse(dt, raw);
       return;
     }
 
@@ -2477,17 +2497,20 @@ export class GameCore {
       fp.x += pull * dt;
     }
 
+    // 下落途中预判必失：提前慢动作，让最后一块缓缓砸向塔顶
+    if (!fp.missed && !fp.doomed && fp.y > targetScreenY - 130) {
+      const deltaX = fp.x - targetCenterX;
+      const catchRadius = this.getCatchRadius(topIndex, flavor);
+      if (Math.abs(deltaX) > catchRadius + 24) {
+        fp.doomed = true;
+        this.collapseSlowMoTimer = Math.max(this.collapseSlowMoTimer, 0.55);
+      }
+    }
+
     if (!fp.missed && fp.y >= targetScreenY) {
       const deltaX = fp.x - targetCenterX;
       const absDelta = Math.abs(deltaX);
-
-      const baseCatchRadius = topIndex === 0 ? 64 : 52;
-      const magnetMult = this.magnetDropsRemaining > 0 ? 1.35 : 1.0;
-      const catchRadius =
-        baseCatchRadius *
-        (0.68 + 0.32 * this.getEffectiveFriction()) *
-        (1 + flavor.catchBonus) *
-        magnetMult;
+      const catchRadius = this.getCatchRadius(topIndex, flavor);
 
       if (absDelta <= catchRadius) {
         this.handlePizzaLanding(deltaX, prevLocalOffset, targetWorldY);
@@ -2513,15 +2536,18 @@ export class GameCore {
 
         this.triggerTowerCollapse(dir);
       } else {
+        const dir = deltaX >= 0 ? 1 : -1;
         fp.missed = true;
         fp.vy = -80 * this.activeConfig.bounciness;
-        fp.vx = (deltaX >= 0 ? 1 : -1) * (135 + absDelta * 1.4);
-        fp.vRot = (deltaX >= 0 ? 1 : -1) * 5.2;
+        fp.vx = dir * (135 + absDelta * 1.4);
+        fp.vRot = dir * 5.2;
         this.combo = 0;
         this.honeyRushActive = false;
         this.platform.playSound('wobble');
         this.spawnBurst(fp.x, targetScreenY, '#FCA5A5', 14, 'crumb');
         this.addFloatingText(fp.x, targetScreenY - 20, '脱手!', '滑出盘外', '#EF4444', 1.15);
+        // 脱手也在托盘处立即塌陷爆配料，而不是等披萨飞出屏幕
+        this.triggerTowerCollapse(dir);
       }
     }
 
@@ -2529,6 +2555,18 @@ export class GameCore {
       fp.active = false;
       this.triggerTowerCollapse(fp.vx >= 0 ? 1 : -1);
     }
+  }
+
+  /** 当前落点可接住半径：预判与真实落地共用同一套公式，避免提前慢动作误判。 */
+  private getCatchRadius(topIndex: number, flavor: PizzaFlavorMeta): number {
+    const baseCatchRadius = topIndex === 0 ? 64 : 52;
+    const magnetMult = this.magnetDropsRemaining > 0 ? 1.35 : 1.0;
+    return (
+      baseCatchRadius *
+      (0.68 + 0.32 * this.getEffectiveFriction()) *
+      (1 + flavor.catchBonus) *
+      magnetMult
+    );
   }
 
   private handlePizzaLanding(deltaX: number, prevLocalOffset: number, worldY: number): void {
@@ -2671,6 +2709,7 @@ export class GameCore {
       this.triggerShake(0.16, 4.2);
 
       this.platform.playSound('perfect', { combo: this.combo });
+      this.platform.vibrate('light');
       this.spawnBurst(impactX, screenY, '#FDE047', 18, 'star');
       this.spawnBurst(impactX, screenY, '#FFFBEB', 12, 'cheese');
       // 加强完美光圈扩散冲击力：双层同心高亮扩散光环
@@ -2932,13 +2971,19 @@ export class GameCore {
   private triggerTowerCollapse(dir: number): void {
     if (this.isCollapsing) return;
     this.isCollapsing = true;
+    this.collapseStage = 0;
+    this.collapseDir = dir;
     // 延长整体砸翻效果时长，让全部披萨充分弹跳散落后再出现结算界面
-    this.collapseTimer = this.stack.length === 0 ? 0.95 : 1.75;
+    this.collapseTimer = this.stack.length === 0 ? 0.95 : 1.7;
+    // 慢动作已在下落途中启动；砸中瞬间短暂定格后立刻爆开配料
+    this.collapseSlowMoTimer = this.stack.length === 0 ? 0 : 0.18;
+    this.collapseBurstTimer = this.stack.length === 0 ? 0 : 0.1;
     this.stabilizeTimer = 0;
     this.shieldBoostTimer = 0;
     this.glazeRing = null;
     this.boosterGlazeRing = null;
     this.platform.playSound('collapse');
+    this.platform.vibrate('heavy');
     this.triggerShake(0.4, 8.5);
 
     // 若最后一块仍在空中下落/弹飞，给它赋予连贯的倾覆运动而不是悬停在空中
@@ -2962,18 +3007,95 @@ export class GameCore {
       item.fallX = sx;
       item.fallY = sy;
       const spread = (i + 1) / Math.max(1, this.stack.length);
-      item.fallVx = dir * (70 + spread * 160) + (Math.random() - 0.5) * 110;
-      item.fallVy = -95 - spread * 90 - Math.random() * 110;
+      // 披萨块不飞散：只轻微歪斜、下沉，保留塔形
+      item.fallVx = dir * (6 + spread * 10) + (Math.random() - 0.5) * 8;
+      item.fallVy = -4 - Math.random() * 8;
       item.fallRot = this.towerAngle + item.localTilt;
-      item.fallVRot = dir * (3.2 + Math.random() * 5.2);
+      item.fallVRot = dir * (0.25 + Math.random() * 0.35);
       item.bounced = false;
 
-      this.spawnExplosionShower(sx, sy, 12);
+      this.spawnExplosionShower(sx, sy, 1);
     }
   }
 
-  private updateCollapse(dt: number): void {
+  /**
+   * 第二阶段：不炸飞披萨块，塔身保留在原位轻微歪斜；
+   * 从每层缝隙喷出奶酪球与配料碎屑，配合冲击波。
+   */
+  private explodeTower(): void {
+    if (this.collapseStage === 1) return;
+    this.collapseStage = 1;
+    this.collapseSlowMoTimer = 0;
+
+    const cx = WORLD_CENTER_X + this.platterOffsetX;
+    const cy = PLATTER_WORLD_Y + this.cameraY - Math.max(40, this.stack.length * STACK_STEP_Y * 0.5);
+
+    for (let i = 0; i < this.stack.length; i++) {
+      const item = this.stack[i];
+      const spread = (i + 1) / Math.max(1, this.stack.length);
+      // 塔身保留：整体朝倒塌方向倾斜、下沉，越靠上偏移越大
+      item.fallX += this.collapseDir * spread * 30 + (Math.random() - 0.5) * 5;
+      item.fallY += spread * 10;
+      item.fallRot += this.collapseDir * spread * 0.19;
+      item.fallVx = this.collapseDir * (6 + Math.random() * 8);
+      item.fallVy = 10 + Math.random() * 12;
+      item.fallVRot = this.collapseDir * 0.08 + (Math.random() - 0.5) * 0.12;
+      item.bounced = true;
+      // 每层都喷出奶酪和配料
+      this.spawnToppingBurst(item.fallX, item.fallY, 12);
+    }
+
+    // 中心喷发 + 冲击波
+    this.spawnToppingBurst(cx, cy, 60);
+    this.spawnRing(cx, cy, 150, '#FDE047', 4.5);
+    this.spawnRing(cx, cy, 104, '#FFFFFF', 3.2);
+    this.triggerShake(0.45, 9);
+    this.platform.vibrate('medium');
+  }
+
+  /** 奶酪球 + 配料碎屑喷发：大颗奶酪占多数，红/绿/黄配料点缀。 */
+  private spawnToppingBurst(x: number, y: number, count: number): void {
+    if (this.reducedMotion) count = Math.min(10, count);
+    const cheeseColors = ['#FFFBEB', '#FEF3C7', '#FDE68A', '#FFF7ED', '#FFFFFF'];
+    const toppingColors = ['#EF4444', '#22C55E', '#F59E0B', '#DC2626', '#84CC16'];
+    for (let i = 0; i < count; i++) {
+      const isCheese = i % 3 !== 0;
+      const angle = -Math.PI / 2 + (Math.random() - 0.5) * Math.PI * 1.9;
+      const speed = 120 + Math.random() * 300;
+      // 每 12 颗出现一颗超大奶酪球，制造爆点
+      const isBigCheese = isCheese && i % 12 === 0;
+      this.particles.push({
+        x: x + (Math.random() - 0.5) * 64,
+        y: y + (Math.random() - 0.5) * 42,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed - 110,
+        size: isBigCheese
+          ? 16 + Math.random() * 8
+          : isCheese
+            ? 7 + Math.random() * 8
+            : 4 + Math.random() * 5,
+        color: isCheese
+          ? cheeseColors[Math.floor(Math.random() * cheeseColors.length)]
+          : toppingColors[Math.floor(Math.random() * toppingColors.length)],
+        life: 0.85 + Math.random() * 0.8,
+        maxLife: 1.65,
+        gravity: 430,
+        shape: isCheese ? 'circle' : 'crumb',
+        rot: Math.random() * Math.PI * 2,
+        vRot: (Math.random() - 0.5) * 12,
+      });
+    }
+  }
+
+  private updateCollapse(dt: number, rawDt: number): void {
     this.collapseTimer -= dt;
+
+    // 慢动作结束后触发整塔炸开
+    if (this.collapseStage === 0) {
+      this.collapseBurstTimer -= rawDt;
+      if (this.collapseBurstTimer <= 0) this.explodeTower();
+    }
+
     const tableBounceY = PLATTER_WORLD_Y + 24 + this.cameraY;
 
     // 同步继续积分最后一块正在下落/翻滚的披萨，彻底解决悬空定格问题
@@ -2989,6 +3111,13 @@ export class GameCore {
     }
 
     for (const item of this.stack) {
+      if (this.collapseStage === 1) {
+        // 炸开配料后塔身保留：只缓慢下沉、错位，不再自由落体
+        item.fallX += item.fallVx * dt;
+        item.fallY += item.fallVy * dt;
+        item.fallRot += item.fallVRot * dt;
+        continue;
+      }
       item.fallVy += 1050 * dt;
       item.fallX += item.fallVx * dt;
       item.fallY += item.fallVy * dt;

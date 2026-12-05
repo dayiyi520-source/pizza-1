@@ -84,6 +84,7 @@ interface WxHarness {
   tapStart(x: number, y: number): void;
   tapEnd(x: number, y: number): void;
   audio: { played: string[]; unlocked: boolean };
+  vibrations: string[];
   fillRects: FillRectCall[];
   show(query?: Record<string, string>): void;
 }
@@ -100,6 +101,7 @@ function createWxHarness(profile: {
   const touchEnd: Array<(e: unknown) => void> = [];
   const storage = new Map<string, string>();
   const played: string[] = [];
+  const vibrations: string[] = [];
   const recCtx = makeContextStub();
   const fillRects = recCtx.fillRects;
   const mainCanvas = makeCanvasStub(profile.windowWidth, profile.windowHeight, recCtx.ctx);
@@ -184,6 +186,9 @@ function createWxHarness(profile: {
     setClipboardData: (opts: { success?: () => void }) => opts.success?.(),
     createInnerAudioContext: () => makeAudio(),
     setInnerAudioOption: () => {},
+    vibrateShort: (opts: { type?: string }) => {
+      vibrations.push(String(opts?.type || 'light'));
+    },
   };
 
   return {
@@ -193,6 +198,7 @@ function createWxHarness(profile: {
     tapEnd: (x, y) =>
       touchEnd.forEach((cb) => cb({ changedTouches: [{ clientX: x, clientY: y, identifier: 1 }] })),
     audio: { played, unlocked: false },
+    vibrations,
     fillRects,
     show: (query?: Record<string, string>) => showCbs.forEach((cb) => cb({ query })),
   };
@@ -463,6 +469,63 @@ console.log('\n[1b] 返回主页清理残留');
       reloadedDaily.leaderboard.some((e) => e.id === 'classic-ok'),
     '今日订单不进入任何玩家榜单',
   );
+
+  // 触感反馈与倒塌两段式（慢动作 → 炸开）
+  adapter.vibrate('light');
+  check(harness.vibrations.includes('light'), '震动接口调用轻震');
+  core.startClassicGame();
+  core.stack = Array.from({ length: 6 }, (_, i) => ({
+    id: i + 1,
+    flavorIndex: i % 4,
+    localOffset: (i % 3) - 1,
+    localY: 508 - (i + 1) * 18,
+    width: 118,
+    mass: 1,
+    isPerfect: false,
+    squash: 0,
+    squashVel: 0,
+    localTilt: 0,
+    localTiltVel: 0,
+    targetTilt: 0,
+    fallX: 0,
+    fallY: 0,
+    fallVx: 0,
+    fallVy: 0,
+    fallRot: 0,
+    fallVRot: 0,
+  }));
+  (core as unknown as { triggerTowerCollapse(dir: number): void }).triggerTowerCollapse(1);
+  check(core.isCollapsing && core.collapseStage === 0, '倒塌先进入慢动作下坠阶段');
+  check(harness.vibrations.includes('heavy'), '倒塌触发重震');
+  const slowY = core.stack[0].fallY;
+  core.update(0.05);
+  check(core.stack[0].fallY - slowY < 3, '慢动作期间下坠位移被放慢');
+  for (let i = 0; i < 4; i++) core.update(0.05);
+  check(core.collapseStage === 1, '砸中后配料爆开');
+  check(Math.abs(core.stack[0].fallVx) < 60, '披萨块不飞出画面（保留塔形）');
+  check(
+    core.particles.some((p) => p.shape === 'circle') && core.particles.some((p) => p.shape === 'crumb'),
+    '爆开时喷出奶酪球与配料碎屑',
+  );
+
+  // 失败预判：最后一块还没落地、但已明显偏离塔顶时，提前进入慢动作
+  const doomedCore = new GameCore(adapter);
+  doomedCore.startClassicGame();
+  doomedCore.stack = core.stack.slice(0, 3).map((item, i) => ({ ...item, id: i + 1 }));
+  doomedCore.fallingPizza = {
+    active: true,
+    flavorIndex: 0,
+    x: 340,
+    y: 330,
+    vy: 300,
+    vx: 0,
+    rotation: 0,
+    vRot: 0,
+    missed: false,
+    doomed: false,
+  };
+  doomedCore.update(0.016);
+  check(doomedCore.fallingPizza.doomed === true, '落点明显偏离时提前判定失败并进入慢动作');
 
   adapter.destroy();
 }

@@ -178,6 +178,7 @@ interface WxApi {
   createRewardedVideoAd?(opts: { adUnitId: string }): WxRewardedVideoAd;
   createInterstitialAd?(opts: { adUnitId: string }): WxInterstitialAd;
   createPageManager?(): WxPageManager;
+  vibrateShort?(opts: { type?: 'heavy' | 'medium' | 'light'; fail?: (err: unknown) => void }): void;
 
   env?: { USER_DATA_PATH?: string };
 }
