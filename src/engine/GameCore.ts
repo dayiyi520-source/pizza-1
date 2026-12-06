@@ -2453,6 +2453,26 @@ export class GameCore {
     return this.encodeChallengeCode(this.activeConfig);
   }
 
+  /** 标题页「发挑战给好友」用：取本地榜最高分记录的挑战码与成绩。 */
+  public getBestChallengeShare(): { code: string; height: number; score: number } {
+    let bestScore = 0;
+    let best: LeaderboardEntry | null = null;
+    for (const entry of this.leaderboard) {
+      if (entry.score > bestScore) {
+        bestScore = entry.score;
+        best = entry;
+      }
+    }
+    if (best) {
+      return {
+        code: String(best.challengeCode || 'CLASSIC'),
+        height: Math.max(0, Math.floor(best.height)),
+        score: Math.max(0, Math.floor(best.score)),
+      };
+    }
+    return { code: 'CLASSIC', height: 0, score: 0 };
+  }
+
   /**
    * 好友分享卡片进入：
    * - CLASSIC / STAGE-<id>：统一从无尽关卡开局，结算后按经典榜统计；
@@ -2530,6 +2550,42 @@ export class GameCore {
       if (this.score < target.score) return 'lose';
     }
     return 'tie';
+  }
+
+  /**
+   * 好友挑战结算横幅文案：集中生成，便于冒烟测试断言。
+   * 今日订单不参与 PK，返回 null。
+   */
+  public getChallengeVerdict(): {
+    kind: 'win' | 'lose' | 'tie';
+    headline: string;
+    detail: string;
+  } | null {
+    if (!this.challengeTarget || this.activeModeName.startsWith('今日订单')) return null;
+    const outcome = this.getChallengeOutcome();
+    if (!outcome) return null;
+    const opponent = this.challengeOpponentAlias || '好友';
+    const myHeight = this.stack.length;
+    if (outcome === 'win') {
+      return {
+        kind: 'win',
+        headline: `你以 ${myHeight} 层赢了 ${opponent}`,
+        detail: `${opponent} 的纪录 ${this.challengeTarget.height} 层 / ${this.challengeTarget.score} 分`,
+      };
+    }
+    if (outcome === 'lose') {
+      const gap = Math.max(1, this.challengeTarget.height - myHeight);
+      return {
+        kind: 'lose',
+        headline: `差 ${gap} 层，${opponent} 还领先`,
+        detail: '同一套物理参数，再来一次？',
+      };
+    }
+    return {
+      kind: 'tie',
+      headline: `和 ${opponent} 打平 · ${myHeight} 层`,
+      detail: '同一套物理参数，再来一次？',
+    };
   }
 
   public startChallengeGame(
@@ -3479,24 +3535,8 @@ export class GameCore {
     }
   }
 
-  public async reviveWithAd(): Promise<void> {
-    if (this.state !== 'GAME_OVER' || this.revivedThisRun || this.isAdBusy || this.stack.length === 0) {
-      return;
-    }
-    this.isAdBusy = true;
-    this.showToast('正在加载广告…', 1.2);
-    const result = await this.platform.showRewardedAd('revive', '看广告满血复活 · 稳塔继续挑战');
-    this.isAdBusy = false;
-    if (result !== 'rewarded') {
-      this.showAdFailureToast(result);
-      return;
-    }
-
-    this.revivedThisRun = true;
-    this.trackEvent('revive_success', {
-      mode: this.getCurrentAnalyticsMode(),
-      stage_id: this.activeStage?.id ?? 0,
-    });
+  /** 复活生效的物理与状态内核：看广告 / 分享两条路径共用。 */
+  private applyRevive(): void {
     if (this.lastRecordedEntryId) {
       this.leaderboard = this.leaderboard.filter((e) => e.id !== this.lastRecordedEntryId);
       this.lastRecordedEntryId = null;
@@ -3538,6 +3578,27 @@ export class GameCore {
     this.spawnRing(rx, ry, 132, '#67E8F9', 5.0);
     this.spawnBurst(rx, ry, '#FDE047', 22, 'star');
     this.showToast('复活成功！塔身已扶正并开启稳塔护盾', 2.4);
+  }
+
+  public async reviveWithAd(): Promise<void> {
+    if (this.state !== 'GAME_OVER' || this.revivedThisRun || this.isAdBusy || this.stack.length === 0) {
+      return;
+    }
+    this.isAdBusy = true;
+    this.showToast('正在加载广告…', 1.2);
+    const result = await this.platform.showRewardedAd('revive', '看广告满血复活 · 稳塔继续挑战');
+    this.isAdBusy = false;
+    if (result !== 'rewarded') {
+      this.showAdFailureToast(result);
+      return;
+    }
+
+    this.revivedThisRun = true;
+    this.trackEvent('revive_success', {
+      mode: this.getCurrentAnalyticsMode(),
+      stage_id: this.activeStage?.id ?? 0,
+    });
+    this.applyRevive();
   }
 
   public openCodeInput(): void {

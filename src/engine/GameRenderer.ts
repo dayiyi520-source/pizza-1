@@ -1529,6 +1529,36 @@ export class GameRenderer {
       },
     });
 
+    // 裂变入口：用个人最佳成绩发挑战给好友，同一套参数比拼（非强制，可忽略）
+    const bestShare = this.core.getBestChallengeShare();
+    this.ui.drawButton(ctx, {
+      id: 'title_share_challenge',
+      rect: { x: cx - 90, y: 478, w: 180, h: 40 },
+      label: '发挑战给好友',
+      bgTop: '#A78BFA',
+      bgBottom: '#7C3AED',
+      lipColor: '#4C1D95',
+      outlineColor: '#EDE9FE',
+      textColor: '#FFFFFF',
+      fontSize: 14,
+      radius: 14,
+      onClick: () => {
+        this.platform.playSound('click');
+        const code = bestShare.code;
+        const h = bestShare.height || undefined;
+        const s = bestShare.score || undefined;
+        this.core.trackEvent('share_click', { channel: 'home_challenge' });
+        void this.platform
+          .shareChallenge(code, h, s, this.core.playerAlias, h)
+          .then((ok) => {
+            this.core.trackEvent('share_result', { channel: 'home_challenge', ok: ok ? 1 : 0 });
+            this.core.showToast(
+              ok ? '挑战已发出，等好友应战！' : `挑战码 ${code}，截图发给好友`,
+            );
+          });
+      },
+    });
+
     // 主焦点 CTA：默认主厨闯关，无尽冲分移到下方功能坞
     const titleCtaLabel = allCleared
       ? '▶  主厨闯关 · 全通关'
@@ -5433,13 +5463,14 @@ export class GameRenderer {
     });
 
     const canRevive = !this.core.revivedThisRun && this.core.stack.length >= 1;
-    const extraHeight = canRevive ? 54 : 0;
+    const verdict = this.core.getChallengeVerdict();
+    const extraHeight = (canRevive ? 52 : 0) + (verdict ? 44 : 0);
 
     ctx.save();
     this.fillViewport(ctx, 'rgba(15, 8, 4, 0.74)');
 
     const mw = 318;
-    const mh = 374 + extraHeight;
+    const mh = 340 + extraHeight;
     const mx = cx - mw / 2;
     const my = Math.max(66, Math.round((h - mh) / 2));
 
@@ -5518,46 +5549,72 @@ export class GameRenderer {
     });
 
     const target = this.core.challengeTarget;
-    if (target) {
+    if (target && !verdict) {
       const isDailyTarget = this.core.activeModeName.startsWith('今日订单');
-      const outcome = this.core.getChallengeOutcome();
-      const opponent = this.core.challengeOpponentAlias || '好友';
-      const verdict = isDailyTarget
-        ? this.core.stack.length >= target.height
-          ? '订单达成'
-          : '订单未达成'
-        : outcome === 'win'
-          ? '挑战成功'
-          : outcome === 'lose'
-            ? '挑战失败'
-            : '打平';
       ctx.font = '700 10px system-ui, "PingFang SC", sans-serif';
-      ctx.fillStyle = isDailyTarget
-        ? this.core.stack.length >= target.height
-          ? '#6EE7B7'
-          : '#FCA5A5'
-        : outcome === 'win'
-          ? '#6EE7B7'
-          : outcome === 'lose'
-            ? '#FCA5A5'
-            : '#FDE68A';
+      ctx.fillStyle = this.core.stack.length >= target.height ? '#6EE7B7' : '#FCA5A5';
       const recordLabel = isDailyTarget
         ? `订单目标 ${target.height} 层`
-        : `${opponent} 的纪录 ${target.height} 层 / ${target.score} 分`;
+        : `${this.core.challengeOpponentAlias || '好友'} 的纪录 ${target.height} 层 / ${target.score} 分`;
       ctx.fillText(
-        `${recordLabel} · 我 ${this.core.stack.length} 层 / ${this.core.score} 分 · ${verdict}`,
+        `${recordLabel} · 我 ${this.core.stack.length} 层 / ${this.core.score} 分`,
         cx,
         my + 198,
       );
     }
+    if (verdict) {
+      const bannerY = my + 186;
+      const bannerH = 44;
+      roundRectPath(ctx, mx + 14, bannerY, mw - 28, bannerH, 10);
+      ctx.fillStyle =
+        verdict.kind === 'win'
+          ? 'rgba(16, 185, 129, 0.18)'
+          : verdict.kind === 'lose'
+            ? 'rgba(239, 68, 68, 0.16)'
+            : 'rgba(253, 224, 71, 0.16)';
+      ctx.fill();
+      ctx.lineWidth = 1;
+      ctx.strokeStyle =
+        verdict.kind === 'win'
+          ? '#6EE7B7'
+          : verdict.kind === 'lose'
+            ? '#FCA5A5'
+            : '#FDE68A';
+      ctx.stroke();
+      const mainColor =
+        verdict.kind === 'win' ? '#6EE7B7' : verdict.kind === 'lose' ? '#FCA5A5' : '#FDE68A';
+      drawFittedText(
+        ctx,
+        verdict.headline,
+        cx,
+        bannerY + 17,
+        mw - 48,
+        '800 13px system-ui, "PingFang SC", sans-serif',
+        mainColor,
+        'center',
+      );
+      drawFittedText(
+        ctx,
+        verdict.detail,
+        cx,
+        bannerY + 33,
+        mw - 48,
+        '400 10px system-ui, "PingFang SC", sans-serif',
+        '#FDE68A',
+        'center',
+      );
+    }
 
-    let btnY = my + 206;
-
+    let btnY = my + 206 + (verdict ? 44 : 0);
+    const halfBtnW = (mw - 58) / 2;
+    const isLabTrial = this.core.isTestingLabChallenge;
+    const isHotRun = this.core.isHotLabChallenge && !isLabTrial;
+    // 分享复活入口已移除；复活只保留看广告，分享统一走成绩卡/回敬好友。
     if (canRevive) {
       this.ui.drawButton(ctx, {
         id: 'go_revive_ad',
         rect: { x: mx + 24, y: btnY, w: mw - 48, h: 46 },
-        label: '▶ 看广告满血复活',
+        label: '▶ 看广告复活',
         bgTop: '#22D3EE',
         bgBottom: '#0891B2',
         lipColor: '#164E63',
@@ -5569,7 +5626,7 @@ export class GameRenderer {
           void this.core.reviveWithAd();
         },
       });
-      btnY += 54;
+      btnY += 52;
     }
 
     this.ui.drawButton(ctx, {
@@ -5587,42 +5644,30 @@ export class GameRenderer {
         void this.core.retryWithTransitionAd();
       },
     });
-    btnY += 56;
+    btnY += 52;
 
-    const halfBtnW = (mw - 58) / 2;
-    const isLabTrial = this.core.isTestingLabChallenge;
-    const isHotRun = this.core.isHotLabChallenge && !isLabTrial;
-    if (isLabTrial || isHotRun) {
-      this.ui.drawButton(ctx, {
-        id: 'go_home',
-        rect: { x: mx + 24, y: btnY, w: halfBtnW, h: 44 },
-        label: '返回主页',
-        bgTop: '#94A3B8',
-        bgBottom: '#475569',
-        lipColor: '#1E293B',
-        fontSize: 14,
-        radius: 12,
-        onClick: () => {
-          this.platform.playSound('click');
-          this.core.returnToTitle();
-        },
-      });
-    } else {
-      this.ui.drawButton(ctx, {
-        id: 'go_rank',
-        rect: { x: mx + 24, y: btnY, w: halfBtnW, h: 44 },
-        label: '风云榜单',
-        bgTop: '#FBBF24',
-        bgBottom: '#D97706',
-        lipColor: '#78350F',
-        fontSize: 14,
-        radius: 12,
-        onClick: () => {
-          this.platform.playSound('click');
-          this.core.openLeaderboard();
-        },
-      });
-    }
+    // 功能行左键：三条结算分支各不相同，严格分别绘制，不共用/不同步。
+    // 独家配方 →「回趣味厨房」；厨艺大赛 →「回厨艺大赛」；普通结算 →「返回主页」。
+    const leftBtn = isLabTrial
+      ? { id: 'go_lab_editor', label: '回趣味厨房', top: '#34D399', bottom: '#059669', lip: '#064E3B', outline: '#D1FAE5', fn: () => this.core.returnToLabEditor() }
+      : isHotRun
+        ? { id: 'go_lab_codes', label: '回厨艺大赛', top: '#A78BFA', bottom: '#7C3AED', lip: '#4C1D95', outline: '#EDE9FE', fn: () => this.core.returnToLabCodes() }
+        : { id: 'go_home', label: '返回主页', top: '#94A3B8', bottom: '#475569', lip: '#1E293B', outline: '', fn: () => this.core.returnToTitle() };
+    this.ui.drawButton(ctx, {
+      id: leftBtn.id,
+      rect: { x: mx + 24, y: btnY, w: halfBtnW, h: 44 },
+      label: leftBtn.label,
+      bgTop: leftBtn.top,
+      bgBottom: leftBtn.bottom,
+      lipColor: leftBtn.lip,
+      outlineColor: leftBtn.outline,
+      fontSize: 13,
+      radius: 12,
+      onClick: () => {
+        this.platform.playSound('click');
+        leftBtn.fn();
+      },
+    });
 
     const isChallengeResult =
       Boolean(this.core.challengeTarget) && !this.core.activeModeName.startsWith('今日订单');
@@ -5638,60 +5683,31 @@ export class GameRenderer {
       radius: 12,
       onClick: () => {
         this.platform.playSound('click');
-        if (isChallengeResult) this.shareScoreCard(undefined, 'rematch');
-        else this.core.openScoreCard();
+        if (isChallengeResult) {
+          const code = this.core.getShareCardCode();
+          const myHeight = this.core.stack.length || undefined;
+          const myScore = this.core.score || undefined;
+          this.core.trackEvent('share_click', { channel: 'rematch' });
+          void this.platform
+            .shareChallenge(
+              code,
+              myHeight,
+              myScore,
+              this.core.playerAlias,
+              this.core.challengeTarget?.height || undefined,
+            )
+            .then((ok) => {
+              this.core.trackEvent('share_result', { channel: 'rematch', ok: ok ? 1 : 0 });
+              this.core.showToast(
+                ok ? '已回敬好友，等 TA 来应战！' : `挑战码 ${code}，截图发给好友`,
+              );
+            });
+        } else {
+          this.core.openScoreCard();
+        }
       },
     });
     btnY += 52;
-
-    if (isLabTrial) {
-      this.ui.drawButton(ctx, {
-        id: 'go_lab_editor',
-        rect: { x: mx + 24, y: btnY, w: mw - 48, h: 42 },
-        label: '回趣味厨房',
-        bgTop: '#34D399',
-        bgBottom: '#059669',
-        lipColor: '#064E3B',
-        outlineColor: '#D1FAE5',
-        fontSize: 14,
-        radius: 12,
-        onClick: () => {
-          this.platform.playSound('click');
-          this.core.returnToLabEditor();
-        },
-      });
-    } else if (isHotRun) {
-      this.ui.drawButton(ctx, {
-        id: 'go_lab_codes',
-        rect: { x: mx + 24, y: btnY, w: mw - 48, h: 42 },
-        label: '回厨艺大赛',
-        bgTop: '#A78BFA',
-        bgBottom: '#7C3AED',
-        lipColor: '#4C1D95',
-        outlineColor: '#EDE9FE',
-        fontSize: 14,
-        radius: 12,
-        onClick: () => {
-          this.platform.playSound('click');
-          this.core.returnToLabCodes();
-        },
-      });
-    } else {
-      this.ui.drawButton(ctx, {
-        id: 'go_home',
-        rect: { x: mx + 24, y: btnY, w: mw - 48, h: 42 },
-        label: '返回主页',
-        bgTop: '#94A3B8',
-        bgBottom: '#475569',
-        lipColor: '#1E293B',
-        fontSize: 14,
-        radius: 12,
-        onClick: () => {
-          this.platform.playSound('click');
-          this.core.returnToTitle();
-        },
-      });
-    }
 
     if (this.core.isLabDailyRun && this.core.stack.length >= 5) {
       const tipY = Math.min(LOGICAL_HEIGHT - 16, my + mh + 16);
