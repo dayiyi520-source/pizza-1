@@ -21,7 +21,7 @@ import {
   SoundOptions,
 } from './AudioEngine';
 import { AdPlacement, AdResult, AdService, InterstitialScene, WebAdHandler } from './AdService';
-import { ANALYTICS_DEBUG, WX_GAME_CLUB_OPENLINK } from './wxConfig';
+import { ANALYTICS_DEBUG, GAME_VERSION, WX_GAME_CLUB_OPENLINK } from './wxConfig';
 import {
   CloudLeaderboard,
   CloudRankCategory,
@@ -258,6 +258,7 @@ export class PlatformAdapter implements IPlatformAdapter {
   private lastShareTitle = '再来一块披萨：看准摆动时机，叠向星空！';
   private lastShareImage: string | undefined;
   private lastShareQuery: string | undefined;
+  private gameLogManager: WxGameLogManager | null | undefined;
   private musicEnabled = true;
   private sfxEnabled = true;
   private isHidden = false;
@@ -1030,7 +1031,34 @@ export class PlatformAdapter implements IPlatformAdapter {
         if (ANALYTICS_DEBUG) console.warn('[pizza][analytics] reportEvent failed', eventId, err);
       }
     }
+
+    // 小游戏后台「统计 → 游戏日志分析」的主通道：
+    // key = 事件名，value = 原 payload；不需要在后台预先创建事件/字段。
+    const logger = this.getGameLogManager();
+    if (logger) {
+      try {
+        logger.log({ level: 'info', key: eventId, value: payload });
+      } catch (err) {
+        if (ANALYTICS_DEBUG) console.warn('[pizza][analytics] game log failed', eventId, err);
+      }
+    }
+
     if (ANALYTICS_DEBUG) console.info('[pizza][analytics]', eventId, payload);
+  }
+
+  private getGameLogManager(): WxGameLogManager | null {
+    if (this.gameLogManager !== undefined) return this.gameLogManager;
+    this.gameLogManager = null;
+    if (this.isWeChat && typeof wx !== 'undefined' && typeof wx.getGameLogManager === 'function') {
+      try {
+        this.gameLogManager = wx.getGameLogManager({
+          commonInfo: { version: GAME_VERSION },
+        }) ?? null;
+      } catch (err) {
+        if (ANALYTICS_DEBUG) console.warn('[pizza][analytics] getGameLogManager failed', err);
+      }
+    }
+    return this.gameLogManager;
   }
 
   // ------------------------------------------------------------------ 主循环

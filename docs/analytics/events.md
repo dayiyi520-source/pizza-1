@@ -1,5 +1,9 @@
 # 埋点事件说明
 
+> **当前后台入口**：统计 → 游戏日志分析。代码通过 `wx.getGameLogManager` 上报，不需要提前创建事件/字段。
+> 详细说明见 [game-log-analysis.md](game-log-analysis.md)。
+> D1/D7 用后台“概况/访问分析”的留存指标；场景分析只适合曝光/点击漏斗，不承载这些多字段事件。
+
 当前版本不依赖流量主/IAA，先通过微信自定义分析事件 `wx.reportEvent` 记录关键行为；后续接广告后可以直接沿用同一套 run/level 漏斗。
 
 本地调试时 `ANALYTICS_DEBUG` 为 `true` 会在开发者工具打印 `[pizza][analytics]` 日志。正式环境可以改为 `false`。

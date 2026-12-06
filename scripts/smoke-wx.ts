@@ -98,6 +98,7 @@ interface WxHarness {
   vibrations: string[];
   fillRects: FillRectCall[];
   analytics: Array<{ event: string; data: Record<string, unknown> }>;
+  gameLogs: Array<{ key: string; value: unknown }>;
   show(query?: Record<string, string>): void;
 }
 
@@ -115,6 +116,7 @@ function createWxHarness(profile: {
   const played: string[] = [];
   const vibrations: string[] = [];
   const analytics: Array<{ event: string; data: Record<string, unknown> }> = [];
+  const gameLogs: Array<{ key: string; value: unknown }> = [];
   const recCtx = makeContextStub();
   const fillRects = recCtx.fillRects;
   const mainCanvas = makeCanvasStub(profile.windowWidth, profile.windowHeight, recCtx.ctx);
@@ -205,6 +207,11 @@ function createWxHarness(profile: {
     reportEvent: (event: string, data?: Record<string, unknown>) => {
       analytics.push({ event, data: data ?? {} });
     },
+    getGameLogManager: () => ({
+      log: (opts: { key: string; value: unknown }) => {
+        gameLogs.push({ key: opts.key, value: opts.value });
+      },
+    }),
   };
 
   return {
@@ -217,6 +224,7 @@ function createWxHarness(profile: {
     vibrations,
     fillRects,
     analytics,
+    gameLogs,
     show: (query?: Record<string, string>) => showCbs.forEach((cb) => cb({ query })),
   };
 }
@@ -310,6 +318,14 @@ for (const p of profiles) {
   check(
     harness.analytics.some((e) => e.event === 'session_start'),
     '启动上报 session_start',
+  );
+  check(
+    harness.gameLogs.some((e) => e.key === 'session_start'),
+    '游戏日志分析收到 session_start',
+  );
+  check(
+    harness.gameLogs.some((e) => e.key === 'run_start'),
+    '游戏日志分析收到 run_start',
   );
   check(
     harness.analytics.some(
@@ -1332,10 +1348,10 @@ console.log('\n[4] 趣味工坊：今日怪物理局');
 }
 
 // ---------------------------------------------------------------------------
-// 5) 趣味工坊：8 张配方卡与双视图
+// 5) 趣味工坊：4 张基础配方卡与四页签高级视图
 // ---------------------------------------------------------------------------
 
-console.log('\n[5] 趣味工坊：8 张配方卡与双视图');
+console.log('\n[5] 趣味工坊：4 张基础配方卡与四页签高级视图');
 {
   const harness = createWxHarness(profiles[0]);
   installWx(harness.api);
@@ -1343,9 +1359,17 @@ console.log('\n[5] 趣味工坊：8 张配方卡与双视图');
   const recipeCore = new GameCore(adapter);
 
   check(
-    recipeCore.recipeCards.length === 8,
-    '配方卡数量扩展至 8 张',
+    recipeCore.recipeCards.length === 4,
+    '配方卡收敛为 4 张基础配方',
     `count=${recipeCore.recipeCards.length}`,
+  );
+  check(
+    recipeCore.recipeCards.every(
+      (card, idx) =>
+        card.name === recipeCore.presets[idx].name &&
+        JSON.stringify(card.config) === JSON.stringify(recipeCore.presets[idx].config),
+    ),
+    '4 张配方卡与独家配方 4 个页签一一对应',
   );
 
   let allClamped = true;
@@ -1377,10 +1401,10 @@ console.log('\n[5] 趣味工坊：8 张配方卡与双视图');
     }
   }
 
-  check(allClamped, '8 张配方卡 config 均通过 clampConfig 规范');
-  check(allModesValid, '8 张配方卡 labMode 均保持在 0..3 范围内');
-  check(sigs.size === 8 && codes.size === 8, '8 张配方卡参数与挑战码均各不相同', `sigs=${sigs.size}`);
-  check(allStartable, '8 张配方卡均可一键开局且独立记录 activeRecipeId');
+  check(allClamped, '4 张配方卡 config 均通过 clampConfig 规范');
+  check(allModesValid, '4 张配方卡 labMode 均保持在 0..3 范围内');
+  check(sigs.size === 4 && codes.size === 4, '4 张配方卡参数与挑战码均各不相同', `sigs=${sigs.size}`);
+  check(allStartable, '4 张配方卡均可一键开局且独立记录 activeRecipeId');
 
   // 旧版 6 位挑战码兼容
   const legacy6 = recipeCore.encodeChallengeCode({

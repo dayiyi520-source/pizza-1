@@ -131,6 +131,17 @@ interface WxPageManager {
   destroy?(): void;
 }
 
+interface WxGameLogManager {
+  log(opts: {
+    level: 'info' | 'warn' | 'error' | 'debug';
+    key: string;
+    value: unknown;
+    success?: () => void;
+    fail?: (err: unknown) => void;
+    complete?: () => void;
+  }): void;
+}
+
 interface WxApi {
   getWindowInfo?(): WxWindowInfo;
   getSystemInfoSync(): WxWindowInfo & { statusBarHeight?: number };
@@ -157,6 +168,8 @@ interface WxApi {
   setClipboardData(opts: { data: string; success?: () => void; fail?: () => void }): void;
 
   reportEvent?: (eventId: string, data?: Record<string, unknown>) => void;
+  /** 小游戏日志分析：不需要后台事件/字段配置，按 key 归类。基础库 3.7.4+。 */
+  getGameLogManager?(opts?: { commonInfo?: Record<string, string | number> }): WxGameLogManager;
   getLaunchOptionsSync?(): { query?: Record<string, string>; scene?: number };
   showShareMenu?(opts: { withShareTicket?: boolean; menus?: string[] }): void;
   updateShareMenu?(opts: { withShareTicket?: boolean }): void;

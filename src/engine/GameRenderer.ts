@@ -3978,14 +3978,14 @@ export class GameRenderer {
     const gridGapX = 12;
     const gridGapY = 8;
     const cardW = (w - 36 - gridGapX) / 2;
-    const cardH = 104;
-    const gridY = 160;
+    const cardH = 160;
+    const gridY = 166;
 
     ctx.font = '900 12.5px system-ui, "PingFang SC", sans-serif';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = '#FEF3C7';
-    ctx.fillText('特色配方 · 八种手感', 18, 140);
+    ctx.fillText('特色配方 · 四种基础手感', 18, 140);
 
     cards.forEach((card, idx) => {
       const col = idx % 2;
@@ -4037,7 +4037,7 @@ export class GameRenderer {
         ctx,
         card.desc,
         cxCard + 9,
-        cyCard + 40,
+        cyCard + 42,
         cardW - 18,
         12,
         '600 9.5px system-ui, "PingFang SC", sans-serif',
@@ -4047,9 +4047,9 @@ export class GameRenderer {
       );
 
       const playX = cxCard + 9;
-      const playY = cyCard + 72;
+      const playY = cyCard + 112;
       const playW = cardW - 18;
-      const playH = 25;
+      const playH = 34;
       roundRectPath(ctx, playX, playY, playW, playH, 8);
       const pGrad = ctx.createLinearGradient(playX, playY, playX, playY + playH);
       pGrad.addColorStop(0, '#FB923C');
@@ -4066,6 +4066,12 @@ export class GameRenderer {
       ctx.fillStyle = '#FFFFFF';
       ctx.fillText('开玩', playX + playW / 2, playY + playH / 2);
     });
+
+    ctx.font = '700 10.5px system-ui, "PingFang SC", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#A8A29E';
+    ctx.fillText('四种基础手感 · 想改参数进「独家配方」', w / 2, 530);
     }
 
     if (this.core.labTab === 'CODES') {    }
