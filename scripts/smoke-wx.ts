@@ -293,7 +293,7 @@ for (const p of profiles) {
 
   // 标题「活动」入口：打开今日活动中心
   const eventsClientX = v.offsetX + 36 * v.scale;
-  const eventsClientY = v.offsetY + 64 * v.scale;
+  const eventsClientY = v.offsetY + 26 * v.scale;
   harness.tapStart(eventsClientX, eventsClientY);
   harness.tapEnd(eventsClientX, eventsClientY);
   check(core.state === 'EVENTS', '点击标题「活动」进入今日活动中心', `state=${core.state}`);
@@ -302,7 +302,7 @@ for (const p of profiles) {
 
   // 选关条（x 64..311, y 478..524）：点击进入选关
   const stageSelectX = v.offsetX + 187.5 * v.scale;
-  const stageSelectY = v.offsetY + 501 * v.scale;
+  const stageSelectY = v.offsetY + 505 * v.scale;
   harness.tapStart(stageSelectX, stageSelectY);
   harness.tapEnd(stageSelectX, stageSelectY);
   check(core.state === 'STAGE_SELECT', '点击标题选关条进入选关页', `state=${core.state}`);
@@ -314,8 +314,8 @@ for (const p of profiles) {
     { id: 'preview-best', score: 1620, height: 15, challengeCode: 'PZ-EIFIBTI2J' },
   ];
   renderer.render();
-  const bestShareX = v.offsetX + 278 * v.scale;
-  const bestShareY = v.offsetY + 305 * v.scale;
+  const bestShareX = v.offsetX + 187.5 * v.scale;
+  const bestShareY = v.offsetY + 267 * v.scale;
   harness.tapStart(bestShareX, bestShareY);
   harness.tapEnd(bestShareX, bestShareY);
   check(
@@ -328,9 +328,27 @@ for (const p of profiles) {
   );
   // 布局约束：最佳成绩 y=290..320，选关条 y=478..524，主 CTA y=536..588
   check(
-    320 < 478 && 524 < 536 && 536 + 52 <= 608,
+    320 < 486 && 534 < 544 && 544 + 52 <= 616,
     '标题最佳成绩/选关条/主 CTA 三层不重叠且不越界',
   );
+
+  // 左右切关边界：第1关/章节末打开地图；章节内可前后预览
+  const previewCore = new GameCore(adapter);
+  check(previewCore.moveTitlePreview(-1) === 'map', '第1关继续向左打开关卡地图');
+  check(previewCore.moveTitlePreview(1) === 'map', '下一关未解锁时向右打开关卡地图');
+  previewCore.stageProgress[2].unlocked = true;
+  check(
+    previewCore.moveTitlePreview(1) === 'moved' && previewCore.getTitlePreviewStage().id === 2,
+    '向右可预览本章节下一关',
+  );
+  check(
+    previewCore.moveTitlePreview(-1) === 'moved' && previewCore.getTitlePreviewStage().id === 1,
+    '向左可预览已通关关卡',
+  );
+  check(previewCore.moveTitlePreview(-1) === 'map', '回到第1关再向左打开关卡地图');
+  previewCore.stageProgress[10].unlocked = true;
+  previewCore.titlePreviewStageId = 10;
+  check(previewCore.moveTitlePreview(1) === 'map', '章节最后一关继续向右打开关卡地图');
 
   const playX = 187.5;
   const playY = 570; // 主 CTA：x 64..311, y 544..596

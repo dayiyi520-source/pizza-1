@@ -882,6 +882,8 @@ export class GameCore {
 
   public stageProgress: Record<number, StageProgressEntry> = {};
   public stageSelectPage = 0;
+  /** 标题页选关条预览关卡；null 表示默认继续关。 */
+  public titlePreviewStageId: number | null = null;
   public unlockedFlavors: boolean[] = PIZZA_FLAVORS.map(() => false);
   public catalogPage = 0;
   public catalogTab: 'FLAVORS' | 'SKINS' = 'FLAVORS';
@@ -2329,6 +2331,7 @@ export class GameCore {
   }
 
   public startStage(stage: StageDefinition): void {
+    this.titlePreviewStageId = null;
     this.ensureDailyBoosterGift();
     this.stageGuideBanner = null;
     const prog = this.stageProgress[stage.id];
@@ -2680,6 +2683,7 @@ export class GameCore {
    * 和残留相机位置画在标题界面上（餐盘/披萨叠住"开始叠披萨"按钮）。
    */
   public returnToTitle(): void {
+    this.titlePreviewStageId = null;
     this.endAnalyticsRun(this.state === 'GAME_OVER' ? 'game_over' : 'quit');
     this.activeStage = null;
     this.activeConfig = { ...DEFAULT_PHYSICS };
@@ -2723,6 +2727,37 @@ export class GameCore {
   }
 
   /** 主厨闯关默认继续的关卡：优先第一个已解锁但未通关的关卡，否则最后已解锁关卡。 */
+  /** 标题页选关条当前展示的关卡；默认继续关，左右切换后为预览关。 */
+  public getTitlePreviewStage(): StageDefinition {
+    const fallback = this.getContinueStage();
+    if (this.titlePreviewStageId == null) return fallback;
+    return CAMPAIGN_STAGES.find((s) => s.id === this.titlePreviewStageId) ?? fallback;
+  }
+
+  /**
+   * 标题页左右切关：
+   * - 左：可一直看已解锁的上一关；到第 1 关再按，打开关卡地图。
+   * - 右：只在当前章节内看后面的关卡；到章节最后一关再按，打开地图。
+   * - 下一关未解锁时也直接打开地图，避免让玩家预览不可玩的关卡。
+   */
+  public moveTitlePreview(delta: -1 | 1): 'moved' | 'map' {
+    const current = this.getTitlePreviewStage();
+    if (delta < 0) {
+      if (current.id <= 1) return 'map';
+      const prev = CAMPAIGN_STAGES.find((s) => s.id === current.id - 1);
+      if (!prev || !this.stageProgress[prev.id]?.unlocked) return 'map';
+      this.titlePreviewStageId = prev.id;
+      return 'moved';
+    }
+    const chapterStart = Math.floor((current.id - 1) / 10) * 10 + 1;
+    const chapterEnd = chapterStart + 9;
+    if (current.id >= chapterEnd) return 'map';
+    const next = CAMPAIGN_STAGES.find((s) => s.id === current.id + 1);
+    if (!next || !this.stageProgress[next.id]?.unlocked) return 'map';
+    this.titlePreviewStageId = next.id;
+    return 'moved';
+  }
+
   public getContinueStage(): StageDefinition {
     const unlocked = CAMPAIGN_STAGES.filter((stage) => this.stageProgress[stage.id]?.unlocked);
     const next = unlocked.find((stage) => (this.stageProgress[stage.id]?.stars ?? 0) === 0);
@@ -3850,7 +3885,7 @@ export class GameCore {
     if (this.state === 'TITLE' || this.state === 'STAGE_SELECT' || this.state === 'CATALOG') {
       this.swingPhase += dt * 1.6;
       this.swingX = WORLD_CENTER_X + Math.sin(this.swingPhase) * 48;
-      this.swingY = this.state === 'TITLE' ? 426 + Math.sin(this.elapsedTime * 2.5) * 6 : SWING_SCREEN_Y;
+      this.swingY = this.state === 'TITLE' ? 332 + Math.sin(this.elapsedTime * 2.5) * 6 : SWING_SCREEN_Y;
       this.swingAngle = -Math.cos(this.swingPhase) * 0.06;
       return;
     }
