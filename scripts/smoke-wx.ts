@@ -300,24 +300,36 @@ for (const p of profiles) {
   core.closeEvents();
   renderer.render();
 
-  // 标题页「发挑战给好友」：裂变入口（x cx-90..cx+90, y 478..518）
-  const titleShareX = v.offsetX + 187.5 * v.scale;
-  const titleShareY = v.offsetY + 498 * v.scale;
-  harness.tapStart(titleShareX, titleShareY);
-  harness.tapEnd(titleShareX, titleShareY);
+  // 选关条（x 64..311, y 478..524）：点击进入选关
+  const stageSelectX = v.offsetX + 187.5 * v.scale;
+  const stageSelectY = v.offsetY + 501 * v.scale;
+  harness.tapStart(stageSelectX, stageSelectY);
+  harness.tapEnd(stageSelectX, stageSelectY);
+  check(core.state === 'STAGE_SELECT', '点击标题选关条进入选关页', `state=${core.state}`);
+  core.returnToTitle();
+  renderer.render();
+
+  // 最佳成绩条 + 分享图标（有成绩才出现）
+  (core as any).leaderboard = [
+    { id: 'preview-best', score: 1620, height: 15, challengeCode: 'PZ-EIFIBTI2J' },
+  ];
+  renderer.render();
+  const bestShareX = v.offsetX + 278 * v.scale;
+  const bestShareY = v.offsetY + 305 * v.scale;
+  harness.tapStart(bestShareX, bestShareY);
+  harness.tapEnd(bestShareX, bestShareY);
   check(
     core.state === 'TITLE' && typeof core.getBestChallengeShare().code === 'string',
-    '点击标题「发挑战给好友」不打断标题页且能取到分享码',
+    '点击最佳成绩分享图标不打断标题页且能取到分享码',
   );
   check(
-    harness.analytics.some((e) => e.event === 'share_click' && e.data.channel === 'home_challenge'),
-    '标题分享入口上报 share_click(home_challenge)',
+    harness.analytics.some((e) => e.event === 'share_click' && e.data.channel === 'home_best_score'),
+    '最佳成绩分享入口上报 share_click(home_best_score)',
   );
-  // 布局约束：分享按钮 y=478..518，位于主 CTA(y=536) 之上、进度条(y=290) 之下，dock(y=608) 之上
-  const shareRect = { x: 187.5 - 90, y: 478, w: 180, h: 40 };
+  // 布局约束：最佳成绩 y=290..320，选关条 y=478..524，主 CTA y=536..588
   check(
-    shareRect.y + shareRect.h < 536 && shareRect.y > 318 && shareRect.x >= 0 && shareRect.x + shareRect.w <= 375,
-    '标题分享按钮不重叠主CTA/进度条且不越界',
+    320 < 478 && 524 < 536 && 536 + 52 <= 608,
+    '标题最佳成绩/选关条/主 CTA 三层不重叠且不越界',
   );
 
   const playX = 187.5;

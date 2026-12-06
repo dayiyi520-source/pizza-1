@@ -1505,65 +1505,95 @@ export class GameRenderer {
     ctx.fillText('稳稳堆叠 · 叠向星空', cx, cardY + 117);
     ctx.restore();
 
-    // 主厨闯关进度条：点击进入选关；主 CTA 默认继续下一关
     const clearedStages = this.core.getClearedStageCount();
     const totalStars = this.core.getTotalStars();
     const nextStage = this.core.getContinueStage();
     const allCleared = clearedStages >= CAMPAIGN_STAGES.length;
-    const progressLabel = `主厨订单 ${clearedStages}/${CAMPAIGN_STAGES.length} · ★${totalStars}/${CAMPAIGN_STAGES.length * 3}`;
+    const bestShare = this.core.getBestChallengeShare();
+    const hasBest = bestShare.height > 0 || bestShare.score > 0;
 
+    // 最佳成绩：有成绩时才显示分享入口，避免新玩家分享 0 层空挑战。
+    roundRectPath(ctx, cx - 116, 290, 232, 30, 15);
+    ctx.fillStyle = 'rgba(36, 14, 5, 0.9)';
+    ctx.fill();
+    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = 'rgba(245, 158, 11, 0.65)';
+    ctx.stroke();
+    const bestText = hasBest
+      ? bestShare.score > 0
+        ? `最高 ${bestShare.score} 分 · ${bestShare.height} 层`
+        : `最高 ${bestShare.height} 层`
+      : '还没有最佳成绩';
+    drawFittedText(
+      ctx,
+      bestText,
+      cx - 100,
+      305,
+      hasBest ? 156 : 212,
+      '800 10.5px system-ui, "PingFang SC", sans-serif',
+      hasBest ? '#FDE68A' : '#A8A29E',
+      'left',
+    );
+    if (hasBest) {
+      this.ui.drawButton(ctx, {
+        id: 'title_share_best',
+        rect: { x: cx + 78, y: 292, w: 26, h: 26 },
+        label: '↗',
+        bgTop: '#A78BFA',
+        bgBottom: '#7C3AED',
+        lipColor: '#4C1D95',
+        outlineColor: '#EDE9FE',
+        textColor: '#FFFFFF',
+        fontSize: 14,
+        radius: 13,
+        onClick: () => {
+          this.platform.playSound('click');
+          const code = bestShare.code;
+          const h = bestShare.height || undefined;
+          const s = bestShare.score || undefined;
+          this.core.trackEvent('share_click', { channel: 'home_best_score' });
+          void this.platform
+            .shareChallenge(code, h, s, this.core.playerAlias, h)
+            .then((ok) => {
+              this.core.trackEvent('share_result', { channel: 'home_best_score', ok: ok ? 1 : 0 });
+              this.core.showToast(
+                ok ? '挑战已发出，等好友应战！' : `挑战码 ${code}，截图发给好友`,
+              );
+            });
+        },
+      });
+    }
+
+    // 选关条：把主厨关卡信息变成可点击的入口，主 CTA 只负责继续当前关。
+    const stageLabel = allCleared
+      ? '全部主厨订单已通关'
+      : `第 ${nextStage.id} 关 · ${nextStage.name}`;
+    const stageGoal = allCleared
+      ? `★ ${totalStars}/${CAMPAIGN_STAGES.length * 3} · 点击选关`
+      : `目标 ${nextStage.targetHeight} 层 · ★ ${totalStars}/${CAMPAIGN_STAGES.length * 3}`;
     this.ui.drawButton(ctx, {
       id: 'title_stage_select',
-      rect: { x: cx - 116, y: 290, w: 232, h: 28 },
-      label: `${progressLabel}  ›`,
-      bgTop: 'rgba(69, 26, 3, 0.92)',
-      bgBottom: 'rgba(36, 14, 5, 0.96)',
+      rect: { x: 64, y: 478, w: w - 128, h: 46 },
+      label: `‹  ${stageLabel}  ›`,
+      subLabel: stageGoal,
+      bgTop: 'rgba(69, 26, 3, 0.95)',
+      bgBottom: 'rgba(36, 14, 5, 0.98)',
       lipColor: '#1A0A03',
-      outlineColor: 'rgba(245, 158, 11, 0.72)',
-      textColor: '#FDE68A',
-      fontSize: 10.5,
-      radius: 14,
+      outlineColor: 'rgba(245, 158, 11, 0.8)',
+      textColor: '#FFFBEB',
+      fontSize: 13,
+      radius: 15,
       onClick: () => {
         this.platform.playSound('click');
         this.core.openStageSelect();
       },
     });
 
-    // 裂变入口：用个人最佳成绩发挑战给好友，同一套参数比拼（非强制，可忽略）
-    const bestShare = this.core.getBestChallengeShare();
-    this.ui.drawButton(ctx, {
-      id: 'title_share_challenge',
-      rect: { x: cx - 90, y: 478, w: 180, h: 40 },
-      label: '发挑战给好友',
-      bgTop: '#A78BFA',
-      bgBottom: '#7C3AED',
-      lipColor: '#4C1D95',
-      outlineColor: '#EDE9FE',
-      textColor: '#FFFFFF',
-      fontSize: 14,
-      radius: 14,
-      onClick: () => {
-        this.platform.playSound('click');
-        const code = bestShare.code;
-        const h = bestShare.height || undefined;
-        const s = bestShare.score || undefined;
-        this.core.trackEvent('share_click', { channel: 'home_challenge' });
-        void this.platform
-          .shareChallenge(code, h, s, this.core.playerAlias, h)
-          .then((ok) => {
-            this.core.trackEvent('share_result', { channel: 'home_challenge', ok: ok ? 1 : 0 });
-            this.core.showToast(
-              ok ? '挑战已发出，等好友应战！' : `挑战码 ${code}，截图发给好友`,
-            );
-          });
-      },
-    });
-
     // 主焦点 CTA：默认主厨闯关，无尽冲分移到下方功能坞
     const titleCtaLabel = allCleared
-      ? '▶  主厨闯关 · 全通关'
+      ? '▶  全部通关 · 选关'
       : clearedStages === 0
-        ? '▶  开始主厨闯关'
+        ? '▶  开始第 1 关'
         : `▶  继续第 ${nextStage.id} 关`;
     this.ui.drawButton(ctx, {
       id: 'title_play',
@@ -5647,9 +5677,9 @@ export class GameRenderer {
     btnY += 52;
 
     // 功能行左键：三条结算分支各不相同，严格分别绘制，不共用/不同步。
-    // 独家配方 →「回趣味厨房」；厨艺大赛 →「回厨艺大赛」；普通结算 →「返回主页」。
+    // 独家配方 →「回独家配方」；厨艺大赛 →「回厨艺大赛」；普通结算 →「返回主页」。
     const leftBtn = isLabTrial
-      ? { id: 'go_lab_editor', label: '回趣味厨房', top: '#34D399', bottom: '#059669', lip: '#064E3B', outline: '#D1FAE5', fn: () => this.core.returnToLabEditor() }
+      ? { id: 'go_lab_editor', label: '回独家配方', top: '#34D399', bottom: '#059669', lip: '#064E3B', outline: '#D1FAE5', fn: () => this.core.returnToLabEditor() }
       : isHotRun
         ? { id: 'go_lab_codes', label: '回厨艺大赛', top: '#A78BFA', bottom: '#7C3AED', lip: '#4C1D95', outline: '#EDE9FE', fn: () => this.core.returnToLabCodes() }
         : { id: 'go_home', label: '返回主页', top: '#94A3B8', bottom: '#475569', lip: '#1E293B', outline: '', fn: () => this.core.returnToTitle() };

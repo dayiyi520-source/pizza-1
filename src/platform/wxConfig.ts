@@ -10,7 +10,7 @@
  * 此时广告按钮会提示"广告暂未开放"，不会崩溃，也不会有任何收入。
  */
 /** 小游戏版本号：上传时填写一致的值，便于在玩家/测试者日志里确认跑的是哪个包。 */
-export const GAME_VERSION = '1.1.2';
+export const GAME_VERSION = '1.1.3';
 
 export const WX_AD_UNITS = {
   rewarded: {
