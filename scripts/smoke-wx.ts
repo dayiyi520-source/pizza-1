@@ -1141,14 +1141,29 @@ const adStorage = {
   set: (k: string, v: string) => void storage.set(k, v),
 };
 
-// 占位 ID：应判定未配置且不发奖
+// 占位 ID：应判定未配置且不发奖（测试期间临时覆盖，测完恢复真实配置）
 {
+  const liveUnits = WX_AD_UNITS as unknown as {
+    rewarded: Record<string, string>;
+    interstitial: string;
+  };
+  const saved = {
+    revive: liveUnits.rewarded.revive,
+    booster: liveUnits.rewarded.booster,
+    interstitial: liveUnits.interstitial,
+  };
+  liveUnits.rewarded.revive = 'adunit-REPLACE-REVIVE';
+  liveUnits.rewarded.booster = 'adunit-REPLACE-BOOSTER';
+  liveUnits.interstitial = 'adunit-REPLACE-INTERSTITIAL';
   const harness = createWxHarness(profiles[0]);
   installWx(harness.api);
   const ads = new AdService(true, adStorage, () => Date.now());
   check(ads.isReady('revive') === false, '占位 adUnitId 判定为未就绪');
   const result = await ads.showRewarded('revive', 'test');
   check(result === 'unavailable', '占位 adUnitId 返回 unavailable（不发奖）', result);
+  liveUnits.rewarded.revive = saved.revive;
+  liveUnits.rewarded.booster = saved.booster;
+  liveUnits.interstitial = saved.interstitial;
 }
 
 // 真实 ID（模拟）：四态 + 每日上限

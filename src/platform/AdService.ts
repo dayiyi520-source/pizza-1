@@ -109,8 +109,9 @@ export class AdService {
   private webHandler: WebAdHandler | null = null;
   private counters: AdCounters = emptyCounters();
 
-  private rewardedAds = new Map<RewardedUnitKey, WxRewardedVideoAd>();
-  private rewardedReady = new Map<RewardedUnitKey, boolean>();
+  // 按 adUnitId 缓存：允许两个场景复用同一个激励视频广告位，避免重复创建同一 ID 的实例。
+  private rewardedAds = new Map<string, WxRewardedVideoAd>();
+  private rewardedReady = new Map<string, boolean>();
   private pendingClose: ((res?: { isEnded?: boolean }) => void) | null = null;
 
   private interstitial: WxInterstitialAd | null = null;
@@ -144,7 +145,7 @@ export class AdService {
     if (!this.isWeChat) return true;
     const unit = PLACEMENT_TO_UNIT[placement];
     if (!this.unitConfigured(unit)) return false;
-    return this.rewardedReady.get(unit) === true;
+    return this.rewardedReady.get(this.adUnitId(unit)) === true;
   }
 
   public async showRewarded(placement: AdPlacement, rewardTitle: string): Promise<AdResult> {
@@ -171,7 +172,7 @@ export class AdService {
       this.log('rewarded unavailable: 达到本地每日上限', unit, today.rewarded[unit]);
       return 'unavailable';
     }
-    this.log('rewarded start', placement, unit, 'ready=', this.rewardedReady.get(unit) === true);
+    this.log('rewarded start', placement, unit, 'ready=', this.rewardedReady.get(this.adUnitId(unit)) === true);
 
     const ad = this.getRewardedAd(unit);
     if (!ad) return 'unavailable';
@@ -291,18 +292,23 @@ export class AdService {
     return Boolean(id) && !id.startsWith(AD_PLACEHOLDER_PREFIX);
   }
 
+  private adUnitId(unit: RewardedUnitKey): string {
+    return WX_AD_UNITS.rewarded[unit];
+  }
+
   private getRewardedAd(unit: RewardedUnitKey): WxRewardedVideoAd | null {
-    const cached = this.rewardedAds.get(unit);
+    const unitId = this.adUnitId(unit);
+    const cached = this.rewardedAds.get(unitId);
     if (cached) return cached;
     if (typeof wx === 'undefined' || !wx.createRewardedVideoAd) return null;
     try {
-      const ad = wx.createRewardedVideoAd({ adUnitId: WX_AD_UNITS.rewarded[unit] });
+      const ad = wx.createRewardedVideoAd({ adUnitId: unitId });
       ad.onLoad(() => {
-        this.rewardedReady.set(unit, true);
+        this.rewardedReady.set(unitId, true);
         this.log('rewarded loaded', unit);
       });
       ad.onError((err) => {
-        this.rewardedReady.set(unit, false);
+        this.rewardedReady.set(unitId, false);
         this.log('rewarded error', unit, err);
       });
       ad.onClose((res) => {
@@ -311,8 +317,8 @@ export class AdService {
         this.pendingClose = null;
         resolver?.(res);
       });
-      this.rewardedAds.set(unit, ad);
-      this.rewardedReady.set(unit, false);
+      this.rewardedAds.set(unitId, ad);
+      this.rewardedReady.set(unitId, false);
       return ad;
     } catch {
       return null;
@@ -341,7 +347,7 @@ export class AdService {
 
   private async showWithRetry(ad: WxRewardedVideoAd, unit: RewardedUnitKey): Promise<boolean> {
     for (let attempt = 0; attempt < 2; attempt++) {
-      if (!this.rewardedReady.get(unit)) {
+      if (!this.rewardedReady.get(this.adUnitId(unit))) {
         try {
           await withTimeout(ad.load(), 3_000);
         } catch {

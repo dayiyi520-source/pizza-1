@@ -10,17 +10,17 @@
  * 此时广告按钮会提示"广告暂未开放"，不会崩溃，也不会有任何收入。
  */
 /** 小游戏版本号：上传时填写一致的值，便于在玩家/测试者日志里确认跑的是哪个包。 */
-export const GAME_VERSION = '1.1.1';
+export const GAME_VERSION = '1.1.2';
 
 export const WX_AD_UNITS = {
   rewarded: {
     /** 失败复活 / 关卡续命 */
-    revive: 'adunit-REPLACE-REVIVE',
+    revive: 'adunit-1caf4d1360945b11',
     /** 补给站道具 */
-    booster: 'adunit-REPLACE-BOOSTER',
+    booster: 'adunit-77f14901ebcadf93',
   },
   /** 插屏（过关/失败返回菜单的过渡） */
-  interstitial: 'adunit-REPLACE-INTERSTITIAL',
+  interstitial: '',
 } as const;
 
 export type RewardedUnitKey = keyof typeof WX_AD_UNITS.rewarded;
