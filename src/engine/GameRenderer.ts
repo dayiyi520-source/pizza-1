@@ -32,6 +32,7 @@ import {
   GameCore,
   GlazeRing,
   LeaderboardTab,
+  LAB_HOT_PAGE_SIZE,
   MAX_BOOSTER_STOCK,
   FREE_DAILY_BOOSTERS,
   BOOSTER_AD_DAILY_CAP,
@@ -4077,7 +4078,7 @@ export class GameRenderer {
     if (this.core.labTab === 'CODES') {    }
 
     if (this.core.labTab === 'CODES') {
-    // 3) 热门挑战码榜单
+    // 3) 热门配方榜单
     const hotX = 18;
     const hotY = 130;
     const hotW = w - 36;
@@ -4092,7 +4093,7 @@ export class GameRenderer {
     const hotRes = this.core.hotLabResult;
     const hotStatus = hotRes?.status ?? (this.platform.cloudLeaderboardEnabled() ? 'ok' : 'disabled');
     const hotList = this.core.getHotLabDisplayEntries();
-    const pageSize = 6;
+    const pageSize = LAB_HOT_PAGE_SIZE;
     const totalPages = Math.max(1, Math.ceil(hotList.length / pageSize));
     const page = Math.max(0, Math.min(totalPages - 1, this.core.hotLabPage));
     if (this.core.hotLabPage !== page) this.core.hotLabPage = page;
@@ -4101,7 +4102,7 @@ export class GameRenderer {
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = '#FDE047';
-    ctx.fillText('热门挑战码', hotX + 14, hotY + 19);
+    ctx.fillText('热门配方', hotX + 14, hotY + 19);
 
     if (totalPages > 1) {
       this.ui.drawButton(ctx, {
@@ -4159,11 +4160,11 @@ export class GameRenderer {
     });
 
     const bannerText = this.core.hotLabLoading
-      ? '正在加载热门挑战码…'
+      ? '正在加载热门配方…'
       : hotStatus === 'disabled'
         ? '云端未开通，展示本地发布 + 官方精选'
         : hotStatus === 'error'
-          ? '热门码加载失败，当前展示官方精选'
+          ? '热门配方加载失败，当前展示官方精选'
           : '';
 
     let listTop = hotY + 38;
@@ -4185,7 +4186,7 @@ export class GameRenderer {
     if (pageItems.length === 0) {
       drawFittedText(
         ctx,
-        '暂无热门记录，去「独家配方」发布第一张配方吧！',
+        '暂无热门配方，去「独家配方」发布第一张配方吧！',
         cx,
         listTop + (hotY + hotH - listTop) / 2 - 4,
         hotW - 36,
@@ -4194,16 +4195,20 @@ export class GameRenderer {
         'center',
       );
     } else {
-      const rowH = 44;
-      const rowGap = 5;
+      const rowH = 52;
+      const rowGap = 6;
       pageItems.forEach((entry, idx) => {
         const ry = listTop + idx * (rowH + rowGap);
         const rx = hotX + 10;
         const rw = hotW - 20;
-        const likeBtnW = 58;
-        const remixBtnW = 34;
-        const btnGap = 4;
-        const playAreaW = rw - likeBtnW - remixBtnW - btnGap * 2;
+        const likeBtnW = 52;
+        const remixBtnW = 38;
+        // 官方/玩家统一：改编 + 点赞；配方卡与操作按钮之间留呼吸间距。
+        const cardActionGap = 14;
+        const buttonGap = 6;
+        const playAreaW = rw - likeBtnW - remixBtnW - cardActionGap - buttonGap;
+        const remixX = rx + playAreaW + cardActionGap;
+        const likeX = remixX + remixBtnW + buttonGap;
         const liked = entry.likedByMe || this.core.isLabCodeLiked(entry.code);
 
         this.ui.registerButton({
@@ -4226,33 +4231,47 @@ export class GameRenderer {
         ctx.strokeStyle = 'rgba(253, 224, 71, 0.25)';
         ctx.stroke();
 
+        const authorText = entry.alias;
+        const tagText = entry.official ? '官方精选' : entry.remixOf ? '改编' : '';
+        ctx.font = '700 10px system-ui, sans-serif';
+        const authorW = ctx.measureText(authorText).width;
+        const tagW = tagText ? ctx.measureText(tagText).width : 0;
+        const nameMax = Math.max(48, playAreaW - 20 - authorW - tagW - 12 * 2 - 8);
         drawFittedText(
           ctx,
           entry.name,
           rx + 10,
           ry + 14,
-          playAreaW - 80,
+          nameMax,
           '800 12px system-ui, "PingFang SC", sans-serif',
           '#FFFBEB',
           'left',
         );
 
+        if (tagText) {
+          ctx.font = '800 12px system-ui, "PingFang SC", sans-serif';
+          const shownNameW = Math.min(ctx.measureText(entry.name).width, nameMax);
+          ctx.font = '700 10px system-ui, "PingFang SC", sans-serif';
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = entry.official ? '#FDE68A' : '#EDE9FE';
+          ctx.fillText(tagText, rx + 10 + shownNameW + 12, ry + 14);
+        }
+
         ctx.font = '700 10px system-ui, sans-serif';
         ctx.textAlign = 'right';
         ctx.textBaseline = 'middle';
         ctx.fillStyle = '#FDBA74';
-        ctx.fillText(`@${entry.alias}`, rx + playAreaW - 8, ry + 14);
+        ctx.fillText(authorText, rx + playAreaW - 8, ry + 14);
 
-        const remixSource = entry.desc?.startsWith('改编自')
-          ? entry.desc.replace(/^改编自\s*/, '').trim()
-          : '';
+        const hasStats = entry.plays > 0 || (entry.bestHeight ?? 0) > 0;
+        const bestLabel = (entry.bestHeight ?? 0) > 0 ? `最高${entry.bestHeight}层` : '';
+        const metaParts = entry.official
+          ? [entry.code, hasStats ? `${entry.plays}次` : '新上架', bestLabel]
+          : [entry.code, entry.plays > 0 ? `${entry.plays}次` : '新上架', bestLabel];
         drawFittedText(
           ctx,
-          entry.official
-            ? `${entry.code} · 官方精选${entry.weekFeatured ? ' · 本周新' : ''}`
-            : `${entry.code} · ${entry.plays}次游玩${
-                remixSource ? ` · 改编自 ${remixSource}` : entry.remixOf ? ' · 改编' : ''
-              }`,
+          metaParts.filter(Boolean).join(' · '),
           rx + 10,
           ry + 31,
           playAreaW - 20,
@@ -4263,14 +4282,14 @@ export class GameRenderer {
 
         this.ui.drawButton(ctx, {
           id: `lab_hot_remix_${idx}`,
-          rect: { x: rx + playAreaW + btnGap, y: ry + 4, w: remixBtnW, h: rowH - 8 },
-          label: '改',
+          rect: { x: remixX, y: ry + 4, w: remixBtnW, h: rowH - 8 },
+          label: '改编',
           bgTop: '#A78BFA',
           bgBottom: '#7C3AED',
           lipColor: '#4C1D95',
           outlineColor: '#EDE9FE',
           textColor: '#FFFFFF',
-          fontSize: 12,
+          fontSize: 10.5,
           radius: 9,
           onClick: () => {
             this.platform.playSound('click');
@@ -4278,28 +4297,11 @@ export class GameRenderer {
           },
         });
 
-        if (entry.official) {
-          roundRectPath(ctx, rx + playAreaW + btnGap + remixBtnW + btnGap, ry + 4, likeBtnW, rowH - 8, 10);
-          ctx.fillStyle = 'rgba(245, 158, 11, 0.16)';
-          ctx.fill();
-          ctx.lineWidth = 1.2;
-          ctx.strokeStyle = 'rgba(253, 224, 71, 0.55)';
-          ctx.stroke();
-          drawFittedText(
-            ctx,
-            '官方',
-            rx + playAreaW + btnGap + remixBtnW + btnGap + likeBtnW / 2,
-            ry + rowH / 2,
-            likeBtnW - 6,
-            '900 11px system-ui, "PingFang SC", sans-serif',
-            '#FDE68A',
-            'center',
-          );
-        } else {
+        {
           this.ui.drawButton(ctx, {
             id: `lab_hot_like_${idx}`,
             rect: {
-              x: rx + playAreaW + btnGap + remixBtnW + btnGap,
+              x: likeX,
               y: ry + 4,
               w: likeBtnW,
               h: rowH - 8,
@@ -4319,15 +4321,35 @@ export class GameRenderer {
           });
         }
       });
-    }
+
+      // 最后一页条目少时只给提示文案，不放假按钮；入口统一放到底部 Dock。
+      if (pageItems.length > 0 && pageItems.length < pageSize) {
+        const afterRows = listTop + pageItems.length * (rowH + rowGap);
+        const remaining = hotY + hotH - afterRows;
+        if (remaining >= 34) {
+          drawFittedText(
+            ctx,
+            '没有更多配方了 · 去「独家配方」调一张自己的',
+            cx,
+            afterRows + Math.max(18, remaining / 2),
+            hotW - 36,
+            '700 11px system-ui, "PingFang SC", sans-serif',
+            '#A8A29E',
+            'center',
+          );
+        }
+      }
+      }
     }
 
     // 4) 底部 Dock：创作页只留独家配方，厨艺大赛页只留输入挑战码
     if (this.core.labTab === 'CODES') {
+      const dockW = (w - 48) / 2;
       this.ui.drawButton(ctx, {
         id: 'lab_enter_code',
-        rect: { x: 18, y: 608, w: w - 36, h: 44 },
+        rect: { x: 18, y: 608, w: dockW, h: 44 },
         label: '输入挑战码',
+        subLabel: '挑战好友关卡',
         bgTop: '#60A5FA',
         bgBottom: '#2563EB',
         lipColor: '#1E3A8A',
@@ -4336,6 +4358,22 @@ export class GameRenderer {
         onClick: () => {
           this.platform.playSound('click');
           this.core.openCodeInput();
+        },
+      });
+      this.ui.drawButton(ctx, {
+        id: 'lab_open_advanced_codes',
+        rect: { x: 30 + dockW, y: 608, w: dockW, h: 44 },
+        label: '独家配方',
+        subLabel: '自己调一张',
+        bgTop: '#FBBF24',
+        bgBottom: '#D97706',
+        lipColor: '#78350F',
+        outlineColor: '#FEF3C7',
+        fontSize: 13,
+        radius: 12,
+        onClick: () => {
+          this.platform.playSound('click');
+          this.core.setLabViewMode('ADVANCED');
         },
       });
     } else {
@@ -4394,7 +4432,7 @@ export class GameRenderer {
     if (this.core.remixOfCode) {
       drawFittedText(
         ctx,
-        `改编自「${this.core.remixSourceName}」 · 发布后进入热门挑战码`,
+        `改编自「${this.core.remixSourceName}」 · 发布后进入热门配方`,
         cx,
         68,
         w - 40,
@@ -4408,34 +4446,10 @@ export class GameRenderer {
     const activeMode = Math.max(0, Math.min(this.core.presets.length - 1, cfg.labMode ?? 0));
     const activePreset = this.core.presets[activeMode];
 
-    const presetW = 78;
-    const presetGap = 8;
-    const presetStartX = (w - (presetW * 4 + presetGap * 3)) / 2;
-    this.core.presets.forEach((p, idx) => {
-      const px = presetStartX + idx * (presetW + presetGap);
-      const isSelected = activeMode === idx;
-      this.ui.drawButton(ctx, {
-        id: `lab_preset_${idx}`,
-        rect: { x: px, y: 82, w: presetW, h: 44 },
-        label: p.name.slice(0, 4),
-        bgTop: isSelected ? '#FB923C' : '#78350F',
-        bgBottom: isSelected ? '#EA580C' : '#451A03',
-        lipColor: isSelected ? '#9A3412' : '#260E02',
-        outlineColor: isSelected ? '#FEF08A' : 'rgba(253, 224, 71, 0.35)',
-        textColor: isSelected ? '#FFFFFF' : '#FDE68A',
-        fontSize: 12,
-        radius: 10,
-        onClick: () => {
-          this.platform.playSound('click');
-          this.core.selectLabPreset(idx);
-        },
-      });
-    });
-
     const panelX = 18;
-    const panelY = 136;
+    const panelY = 82;
     const panelW = w - 36;
-    const panelH = 314;
+    const panelH = 368;
 
     roundRectPath(ctx, panelX, panelY, panelW, panelH, 18);
     ctx.fillStyle = '#2A1409';
@@ -4444,15 +4458,17 @@ export class GameRenderer {
     ctx.strokeStyle = '#92400E';
     ctx.stroke();
 
-    // 模式专属特色提示条（区分四大玩法类型）
-    roundRectPath(ctx, panelX + 12, panelY + 10, panelW - 24, 24, 8);
+    // 不再按四种类型限制；四张卡只是灵感起点，这里所有参数都开放。
+    roundRectPath(ctx, panelX + 12, panelY + 10, panelW - 24, 26, 8);
     ctx.fillStyle = 'rgba(251, 191, 36, 0.14)';
     ctx.fill();
     drawFittedText(
       ctx,
-      `${activePreset.name} · ${activePreset.tag}`,
+      this.core.remixOfCode
+        ? '参数自由调 · 改编配方'
+        : `参数自由调 · 灵感起点「${activePreset.name}」`,
       panelX + panelW / 2,
-      panelY + 22,
+      panelY + 23,
       panelW - 36,
       '800 11px system-ui, "PingFang SC", sans-serif',
       '#FDE047',
@@ -4580,40 +4596,21 @@ export class GameRenderer {
       },
     });
 
-    const modeSliders: LabSliderDef[] =
-      activeMode === 1
-        ? [
-            sliderGravity('低重浮力', 0.55, 1.15),
-            sliderWind('高空微风', 0, 75),
-            sliderBounce('落盘弹跳', 0.15, 0.55),
-            sliderWobbleRange('悬停摆幅'),
-          ]
-        : activeMode === 2
-          ? [
-              sliderWind('阵风风力', 25, 120),
-              sliderWobbleSpeed('阵风下摆速', 1.2, 3.8),
-              sliderFriction('抗风抓地力', 0.45, 1.5),
-              sliderGravity('重力倍率', 0.8, 2.0),
-            ]
-          : activeMode === 3
-            ? [
-                sliderPlatter('餐盘滑移幅度', 8, 36),
-                sliderFriction('冰面摩擦力', 0.45, 1.2),
-                sliderWobbleSpeed('高速摆速', 1.6, 3.8),
-                sliderGravity('极速重力', 1.0, 2.4),
-              ]
-            : [
-                sliderGravity('重力倍率', 0.55, 2.4),
-                sliderWobbleSpeed('钟摆摆速', 1.2, 3.8),
-                sliderWobbleRange('摆动幅度'),
-                sliderFriction('饼底摩擦力', 0.45, 1.5),
-              ];
+    const allSliders: LabSliderDef[] = [
+      sliderGravity('重力倍率', 0.55, 2.4),
+      sliderWobbleSpeed('钟摆摆速', 1.2, 3.8),
+      sliderWobbleRange('摆动幅度'),
+      sliderFriction('饼底摩擦力', 0.45, 1.5),
+      sliderBounce('落盘弹性', 0.05, 0.55),
+      sliderWind('阵风风力', 0, 120),
+      sliderPlatter('餐盘滑移幅度', 0, 36),
+    ];
 
-    modeSliders.forEach((s, i) => {
+    allSliders.forEach((s, i) => {
       this.ui.drawSlider(ctx, {
         id: s.id,
         x: sliderX,
-        y: panelY + 68 + i * 64,
+        y: panelY + 80 + i * 42,
         w: sliderW,
         label: s.label,
         valueText: s.valueText,
@@ -4707,7 +4704,7 @@ export class GameRenderer {
       radius: 14,
       onClick: () => {
         this.platform.playSound('click');
-        this.core.startChallengeGame(cfg, `${activePreset.name}自定义`, code, true);
+        this.core.startChallengeGame(cfg, `独家配方 @${this.core.playerAlias}`, code, true);
       },
     });
 
@@ -4715,7 +4712,7 @@ export class GameRenderer {
     this.ui.drawButton(ctx, {
       id: 'lab_reset_default',
       rect: { x: 18, y: 608, w: bottomBtnW, h: 44 },
-      label: '恢复本模式默认',
+      label: '恢复默认参数',
       bgTop: '#64748B',
       bgBottom: '#334155',
       lipColor: '#0F172A',
@@ -4731,7 +4728,7 @@ export class GameRenderer {
     this.ui.drawButton(ctx, {
       id: 'lab_publish_hot',
       rect: { x: 30 + bottomBtnW, y: 608, w: bottomBtnW, h: 44 },
-      label: this.core.remixOfCode ? '发布改编' : '发布到热门',
+      label: this.core.remixOfCode ? '发布改编' : '发布到热门配方',
       bgTop: '#34D399',
       bgBottom: '#059669',
       lipColor: '#064E3B',
@@ -4740,7 +4737,7 @@ export class GameRenderer {
       radius: 12,
       onClick: () => {
         this.platform.playSound('click');
-        void this.core.publishCurrentLabCode(`${activePreset.name}自定义`);
+        void this.core.publishCurrentLabCode();
       },
     });
 
@@ -5609,20 +5606,39 @@ export class GameRenderer {
     btnY += 56;
 
     const halfBtnW = (mw - 58) / 2;
-    this.ui.drawButton(ctx, {
-      id: 'go_rank',
-      rect: { x: mx + 24, y: btnY, w: halfBtnW, h: 44 },
-      label: '风云榜单',
-      bgTop: '#FBBF24',
-      bgBottom: '#D97706',
-      lipColor: '#78350F',
-      fontSize: 14,
-      radius: 12,
-      onClick: () => {
-        this.platform.playSound('click');
-        this.core.openLeaderboard();
-      },
-    });
+    const isLabTrial = this.core.isTestingLabChallenge;
+    const isHotRun = this.core.isHotLabChallenge && !isLabTrial;
+    if (isLabTrial || isHotRun) {
+      this.ui.drawButton(ctx, {
+        id: 'go_home',
+        rect: { x: mx + 24, y: btnY, w: halfBtnW, h: 44 },
+        label: '返回主页',
+        bgTop: '#94A3B8',
+        bgBottom: '#475569',
+        lipColor: '#1E293B',
+        fontSize: 14,
+        radius: 12,
+        onClick: () => {
+          this.platform.playSound('click');
+          this.core.returnToTitle();
+        },
+      });
+    } else {
+      this.ui.drawButton(ctx, {
+        id: 'go_rank',
+        rect: { x: mx + 24, y: btnY, w: halfBtnW, h: 44 },
+        label: '风云榜单',
+        bgTop: '#FBBF24',
+        bgBottom: '#D97706',
+        lipColor: '#78350F',
+        fontSize: 14,
+        radius: 12,
+        onClick: () => {
+          this.platform.playSound('click');
+          this.core.openLeaderboard();
+        },
+      });
+    }
 
     const isChallengeResult =
       Boolean(this.core.challengeTarget) && !this.core.activeModeName.startsWith('今日订单');
@@ -5644,20 +5660,54 @@ export class GameRenderer {
     });
     btnY += 52;
 
-    this.ui.drawButton(ctx, {
-      id: 'go_home',
-      rect: { x: mx + 24, y: btnY, w: mw - 48, h: 42 },
-      label: '返回主页',
-      bgTop: '#94A3B8',
-      bgBottom: '#475569',
-      lipColor: '#1E293B',
-      fontSize: 14,
-      radius: 12,
-      onClick: () => {
-        this.platform.playSound('click');
-        this.core.returnToTitle();
-      },
-    });
+    if (isLabTrial) {
+      this.ui.drawButton(ctx, {
+        id: 'go_lab_editor',
+        rect: { x: mx + 24, y: btnY, w: mw - 48, h: 42 },
+        label: '回趣味厨房',
+        bgTop: '#34D399',
+        bgBottom: '#059669',
+        lipColor: '#064E3B',
+        outlineColor: '#D1FAE5',
+        fontSize: 14,
+        radius: 12,
+        onClick: () => {
+          this.platform.playSound('click');
+          this.core.returnToLabEditor();
+        },
+      });
+    } else if (isHotRun) {
+      this.ui.drawButton(ctx, {
+        id: 'go_lab_codes',
+        rect: { x: mx + 24, y: btnY, w: mw - 48, h: 42 },
+        label: '回厨艺大赛',
+        bgTop: '#A78BFA',
+        bgBottom: '#7C3AED',
+        lipColor: '#4C1D95',
+        outlineColor: '#EDE9FE',
+        fontSize: 14,
+        radius: 12,
+        onClick: () => {
+          this.platform.playSound('click');
+          this.core.returnToLabCodes();
+        },
+      });
+    } else {
+      this.ui.drawButton(ctx, {
+        id: 'go_home',
+        rect: { x: mx + 24, y: btnY, w: mw - 48, h: 42 },
+        label: '返回主页',
+        bgTop: '#94A3B8',
+        bgBottom: '#475569',
+        lipColor: '#1E293B',
+        fontSize: 14,
+        radius: 12,
+        onClick: () => {
+          this.platform.playSound('click');
+          this.core.returnToTitle();
+        },
+      });
+    }
 
     if (this.core.isLabDailyRun && this.core.stack.length >= 5) {
       const tipY = Math.min(LOGICAL_HEIGHT - 16, my + mh + 16);

@@ -30,6 +30,7 @@ import {
   CloudSubmitResult,
   LabHotEntry,
   LabLikeResult,
+  LabHeightResult,
   LabPlayResult,
   LabPublishResult,
   LabTopResult,
@@ -44,6 +45,7 @@ export type {
   CloudSubmitResult,
   LabHotEntry,
   LabLikeResult,
+  LabHeightResult,
   LabPlayResult,
   LabPublishResult,
   LabTopResult,
@@ -189,6 +191,7 @@ export interface IPlatformAdapter {
   cloudLabPublish(payload: { code: string; name: string; alias: string; desc?: string; ruleTag?: string; remixOf?: string; targetHeight?: number }): Promise<LabPublishResult>;
   cloudLabLike(code: string): Promise<LabLikeResult>;
   cloudLabPlay(code: string): Promise<LabPlayResult>;
+  cloudLabHeight(code: string, height: number): Promise<LabHeightResult>;
   readLocalLikedLabCodes(): Set<string>;
   playSound(name: SoundName, options?: SoundOptions): void;
   setMuted(muted: boolean): void;
@@ -937,6 +940,10 @@ export class PlatformAdapter implements IPlatformAdapter {
 
   public cloudLabPlay(code: string): Promise<LabPlayResult> {
     return this.cloud.labPlay(code);
+  }
+
+  public cloudLabHeight(code: string, height: number): Promise<LabHeightResult> {
+    return this.cloud.labHeight(code, height);
   }
 
   public readLocalLikedLabCodes(): Set<string> {

@@ -23,6 +23,9 @@ import {
   PizzaSkinPaint,
 } from './ResourceManager';
 
+/** 厨艺大赛热门配方每页条数；与 GameRenderer 的列表布局共用。 */
+export const LAB_HOT_PAGE_SIZE = 7;
+
 export type GameState =
   | 'TITLE'
   | 'STAGE_SELECT'
@@ -871,6 +874,8 @@ export class GameCore {
   public labViewMode: 'CASUAL' | 'ADVANCED' = 'CASUAL';
   public labTab: 'RECIPES' | 'CODES' = 'RECIPES';
   public isTestingLabChallenge = false;
+  /** 从热门配方列表进入的挑战，结算回厨艺大赛。 */
+  public isHotLabChallenge = false;
   public labVerifiedCode: string | null = null;
   public remixOfCode: string | null = null;
   public remixSourceName = '';
@@ -1773,6 +1778,7 @@ export class GameCore {
     this.activeRecipeId = null;
     this.isLabDailyRun = false;
     this.isTestingLabChallenge = false;
+    this.isHotLabChallenge = false;
     this.isWeeklyRun = true;
     this.weeklyRunKey = weekKey;
     this.resetRunState();
@@ -2308,6 +2314,7 @@ export class GameCore {
     this.activeRecipeId = null;
     this.isLabDailyRun = false;
     this.isTestingLabChallenge = false;
+    this.isHotLabChallenge = false;
     this.isWeeklyRun = false;
     this.challengeTarget = null;
     this.resetRunState();
@@ -2337,6 +2344,7 @@ export class GameCore {
     this.activeRecipeId = null;
     this.isLabDailyRun = false;
     this.isTestingLabChallenge = false;
+    this.isHotLabChallenge = false;
     this.isWeeklyRun = false;
     this.challengeTarget = null;
     this.resetRunState();
@@ -2538,6 +2546,7 @@ export class GameCore {
     this.isLabDailyRun = false;
     this.isWeeklyRun = false;
     this.isTestingLabChallenge = fromLab;
+    this.isHotLabChallenge = false;
     this.resetRunState();
     this.setRunSeed(`challenge|v1|${code}`);
     this.state = 'PLAYING';
@@ -2621,6 +2630,7 @@ export class GameCore {
     this.isLabDailyRun = false;
     this.isWeeklyRun = false;
     this.isTestingLabChallenge = false;
+    this.isHotLabChallenge = false;
     this.supplyReturnState = 'TITLE';
     this.howToPlayReturnState = 'TITLE';
     this.resetRunState();
@@ -2674,6 +2684,17 @@ export class GameCore {
     void this.refreshHotLabCodes();
   }
 
+  /** 实验室试玩结算后直接回独家配方，保留当前参数，不再绕主页。 */
+  public returnToLabEditor(): void {
+    this.openLab('ADVANCED');
+  }
+
+  /** 热门配方挑战结算后直接回厨艺大赛列表。 */
+  public returnToLabCodes(): void {
+    this.openLab('CASUAL');
+    this.setLabTab('CODES');
+  }
+
   public setLabViewMode(viewMode: 'CASUAL' | 'ADVANCED'): void {
     this.labViewMode = viewMode;
   }
@@ -2696,7 +2717,7 @@ export class GameCore {
       this.hotLabResult = await this.platform.cloudLabTop(20);
       this.likedLabCodes = this.platform.readLocalLikedLabCodes();
       const total = this.getHotLabDisplayEntries().length;
-      const maxPage = Math.max(0, Math.ceil(total / 4) - 1);
+      const maxPage = Math.max(0, Math.ceil(total / LAB_HOT_PAGE_SIZE) - 1);
       if (this.hotLabPage > maxPage) this.hotLabPage = maxPage;
     } catch {
       this.hotLabResult = {
@@ -2745,25 +2766,45 @@ export class GameCore {
 
   public getHotLabDisplayEntries(): LabHotEntry[] {
     const official = this.getOfficialHotEntries();
-    if (!this.hotLabResult) return official;
-    const officialCodes = new Set(official.map((e) => e.code));
-    const featured = new Set(this.getWeeklyOfficialCodes());
+    const featuredCodes = new Set(this.getWeeklyOfficialCodes());
     const markFeatured = (entry: LabHotEntry): LabHotEntry =>
-      entry.official ? { ...entry, weekFeatured: featured.has(entry.code) } : entry;
-    if (this.hotLabResult.status === 'ok' && this.hotLabResult.entries.length > 0) {
-      // 固定前 4 条本地官方；云端未 seed 的官方码用本地补全，避免只显示 4 条。
-      const pinned = official.slice(0, 4);
-      const pinnedCodes = new Set(pinned.map((e) => e.code));
-      const cloud = this.hotLabResult.entries.filter((e) => !pinnedCodes.has(e.code));
-      const cloudCodes = new Set(cloud.map((e) => e.code));
-      const localOfficialMissing = official
-        .slice(4)
-        .filter((e) => !cloudCodes.has(e.code));
-      return [...pinned, ...localOfficialMissing, ...cloud].map(markFeatured);
+      entry.official ? { ...entry, weekFeatured: featuredCodes.has(entry.code) } : entry;
+    const rank = (a: LabHotEntry, b: LabHotEntry): number =>
+      b.plays - a.plays ||
+      b.likes - a.likes ||
+      (b.createdAt ?? 0) - (a.createdAt ?? 0);
+
+    const cloudEntries = this.hotLabResult?.entries ?? [];
+    const localizedEntries = this.hotLabResult?.localEntries ?? [];
+    const cloudByCode = new Map(cloudEntries.map((entry) => [entry.code, entry]));
+    const officialMerged = official.map((entry) => {
+      const cloudEntry = cloudByCode.get(entry.code);
+      return cloudEntry
+        ? {
+            ...entry,
+            plays: cloudEntry.plays,
+            likes: cloudEntry.likes,
+            bestHeight: cloudEntry.bestHeight,
+            likedByMe: cloudEntry.likedByMe,
+            createdAt: cloudEntry.createdAt ?? entry.createdAt,
+          }
+        : entry;
+    });
+
+    // 只有本周新增置顶；其余官方配方全部和玩家配方一起参与挑战次数排序。
+    const byCode = new Map<string, LabHotEntry>();
+    for (const entry of [...officialMerged, ...localizedEntries, ...cloudEntries]) {
+      if (!entry.code || byCode.has(entry.code)) continue;
+      byCode.set(entry.code, entry);
     }
-    // 云端未开通/失败时：本地发布码在前，官方 20 条补在后面，保证列表不空也不丢本地记录
-    const locals = (this.hotLabResult.localEntries ?? []).filter((e) => !officialCodes.has(e.code));
-    return [...locals, ...official].map(markFeatured);
+    const all = Array.from(byCode.values());
+    const weekly = all
+      .filter((entry) => entry.official && featuredCodes.has(entry.code))
+      .sort(rank);
+    const rest = all
+      .filter((entry) => !(entry.official && featuredCodes.has(entry.code)))
+      .sort(rank);
+    return [...weekly, ...rest].map(markFeatured);
   }
 
   public isLabCodeLiked(code: string): boolean {
@@ -2773,9 +2814,7 @@ export class GameCore {
   public async publishCurrentLabCode(customName?: string): Promise<boolean> {
     const cfg = this.clampConfig(this.customConfig);
     const code = this.encodeChallengeCode(cfg);
-    const modeIdx = Math.max(0, Math.min(this.presets.length - 1, cfg.labMode ?? 0));
-    const presetName = this.presets[modeIdx]?.name ?? '趣味';
-    const name = (customName ?? `${presetName}自定义`).trim().slice(0, 18);
+    const name = (customName ?? `独家配方 @${this.playerAlias}`).trim().slice(0, 18);
 
     const res = await this.platform.cloudLabPublish({
       code,
@@ -2787,7 +2826,7 @@ export class GameCore {
       targetHeight: 0,
     });
     if (res.ok) {
-      this.showToast(res.message || `已发布到热门：${code}`, 2.6);
+      this.showToast(res.message || `已发布到热门配方：${code}`, 2.6);
       await this.refreshHotLabCodes();
       return true;
     }
@@ -2835,10 +2874,17 @@ export class GameCore {
   }
 
   public playHotLabEntry(entry: LabHotEntry): boolean {
-
-    const ok = this.applyChallengeCode(entry.code);
-    if (!ok) return false;
-    this.activeModeName = entry.name || this.activeModeName;
+    const decoded = this.decodeChallengeCode(entry.code);
+    if (!decoded) {
+      this.showToast('挑战码无效');
+      return false;
+    }
+    this.customConfig = { ...decoded };
+    this.startChallengeGame(decoded, entry.name || '热门配方', entry.code, false);
+    this.isHotLabChallenge = true;
+    this.challengeTarget = null;
+    this.challengeOpponentAlias = '';
+    this.challengeOriginalTarget = 0;
     entry.plays += 1;
     if (entry.official) {
       this.trackEvent('official_code_play', {
@@ -2847,7 +2893,7 @@ export class GameCore {
         target_height: entry.targetHeight ?? 0,
       });
     }
-    if (!entry.official) void this.platform.cloudLabPlay(entry.code);
+    void this.platform.cloudLabPlay(entry.code);
     return true;
   }
 
@@ -2890,6 +2936,7 @@ export class GameCore {
     this.activeChallengeCode = code;
     this.activeRecipeId = recipe.id;
     this.isTestingLabChallenge = false;
+    this.isHotLabChallenge = false;
     this.isWeeklyRun = false;
     this.isLabDailyRun = true;
     this.resetRunState();
@@ -3225,6 +3272,7 @@ export class GameCore {
     this.isLabDailyRun = false;
     this.isWeeklyRun = false;
     this.isTestingLabChallenge = false;
+    this.isHotLabChallenge = false;
     this.resetRunState();
     // resetRunState 会清空挑战目标，每日挑战目标需在之后重新设置
     this.challengeTarget = { height: info.targetHeight, score: 0 };
@@ -5154,6 +5202,21 @@ export class GameCore {
       this.platform.playSound('victory');
     }
     this.reportAnalyticsGameOver();
+    this.reportLabHeight();
+  }
+
+  private reportLabHeight(): void {
+    const code = this.activeChallengeCode;
+    if (!code.startsWith('PZ-') || this.stack.length <= 0) return;
+    void this.platform.cloudLabHeight(code, this.stack.length).then((res) => {
+      if (!res.ok || !res.bestHeight) return;
+      const sync = (entries?: LabHotEntry[]) => {
+        const hit = entries?.find((entry) => entry.code === code);
+        if (hit) hit.bestHeight = Math.max(hit.bestHeight ?? 0, res.bestHeight ?? 0);
+      };
+      sync(this.hotLabResult?.entries);
+      sync(this.hotLabResult?.localEntries);
+    });
   }
 
   public getFilteredLeaderboard(): LeaderboardEntry[] {

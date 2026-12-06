@@ -73,6 +73,8 @@ export interface LabHotEntry {
   alias: string;
   likes: number;
   plays: number;
+  /** 全服最高层数；0/undefined 表示还没有成绩。 */
+  bestHeight?: number;
   likedByMe: boolean;
   /** 官方精选码：云端不可用时作为 fallback，永远置顶。 */
   official?: boolean;
@@ -113,6 +115,11 @@ export interface LabPlayResult {
   message?: string;
 }
 
+export interface LabHeightResult {
+  ok: boolean;
+  bestHeight?: number;
+  message?: string;
+}
 
 export interface CloudStorageLike {
   get(key: string): string | null;
@@ -293,7 +300,7 @@ export class CloudLeaderboard {
         status: 'error',
         entries: [],
         localEntries,
-        message: res.message || '加载热门挑战码失败',
+        message: res.message || '加载热门配方失败',
       };
     }
 
@@ -350,14 +357,20 @@ export class CloudLeaderboard {
       targetHeight: Math.max(0, Math.min(30, Math.floor(Number(payload.targetHeight) || 0))),
     });
     if (!res.ok || !res.data || res.data.ok === false) {
-      return { ok: false, message: res.message || res.data?.message || '发布失败' };
+      const message = res.message || res.data?.message || '发布失败';
+      return {
+        ok: false,
+        message: message.includes('未知操作')
+          ? '云端函数版本过旧，请重新部署 pizzaRank 后再试'
+          : message,
+      };
     }
     const likedSet = this.readLikedCodes();
     const entry = res.data.entry ? normalizeLabEntry(res.data.entry, likedSet) : undefined;
     return {
       ok: true,
       entry,
-      message: res.data.existed ? `该挑战码已收录：${code}` : `已发布到热门：${code}`,
+      message: res.data.existed ? `该挑战码已收录：${code}` : `已发布到热门配方：${code}`,
     };
   }
 
@@ -407,6 +420,32 @@ export class CloudLeaderboard {
   }
 
   /** 记录热门挑战码游玩次数（云端按 openid + code 每分钟限 1 次）。 */
+  /** 上报本局最高层数；服务端只保留 max，官方码和玩家码都适用。 */
+  public async labHeight(rawCode: string, height: number): Promise<LabHeightResult> {
+    const code = sanitizeChallengeCode(rawCode);
+    const safeHeight = Math.max(0, Math.min(30, Math.floor(Number(height) || 0)));
+    if (!code || safeHeight <= 0) return { ok: false, message: '层数无效' };
+
+    if (!this.ensureInit()) {
+      const list = this.readLocalLabCodes();
+      const existing = list.find((item) => item.code === code);
+      if (!existing) return { ok: false, message: '挑战码不存在' };
+      existing.bestHeight = Math.max(existing.bestHeight ?? 0, safeHeight);
+      this.saveLocalLabCodes(list);
+      return { ok: true, bestHeight: existing.bestHeight };
+    }
+
+    const res = await this.call<{ ok?: boolean; bestHeight?: number }>({
+      action: 'labHeight',
+      code,
+      height: safeHeight,
+    });
+    if (!res.ok || !res.data || res.data.ok === false) {
+      return { ok: false, message: res.message || '层数上报失败' };
+    }
+    return { ok: true, bestHeight: clampNumber(res.data.bestHeight) };
+  }
+
   public async labPlay(rawCode: string): Promise<LabPlayResult> {
     const code = sanitizeChallengeCode(rawCode);
     if (!code) return { ok: false, message: '挑战码格式无效' };
@@ -450,7 +489,7 @@ export class CloudLeaderboard {
       return parsed
         .map((item) => normalizeLabEntry(item, likedSet))
         .filter((item) => Boolean(item.code))
-        .sort((a, b) => b.likes - a.likes || b.plays - a.plays || (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+        .sort((a, b) => b.plays - a.plays || b.likes - a.likes || (b.createdAt ?? 0) - (a.createdAt ?? 0))
         .slice(0, MAX_LOCAL_LAB_CACHE);
     } catch {
       return [];
@@ -459,7 +498,7 @@ export class CloudLeaderboard {
 
   private saveLocalLabCodes(list: LabHotEntry[]): void {
     const sorted = [...list]
-      .sort((a, b) => b.likes - a.likes || b.plays - a.plays || (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+      .sort((a, b) => b.plays - a.plays || b.likes - a.likes || (b.createdAt ?? 0) - (a.createdAt ?? 0))
       .slice(0, MAX_LOCAL_LAB_CACHE);
     this.storage.set(STORAGE_LAB_LOCAL_CODES, JSON.stringify(sorted));
   }
@@ -487,6 +526,7 @@ export class CloudLeaderboard {
       alias: payload.alias,
       likes: 0,
       plays: 0,
+      bestHeight: 0,
       likedByMe: this.readLikedCodes().has(payload.code),
       desc: payload.desc,
       ruleTag: payload.ruleTag,
@@ -583,6 +623,7 @@ function normalizeLabEntry(raw: unknown, likedSet: Set<string>): LabHotEntry {
     alias: sanitizeAlias(item.alias),
     likes: clampNumber(item.likes),
     plays: clampNumber(item.plays),
+    bestHeight: clampNumber(item.bestHeight),
     likedByMe: Boolean(item.likedByMe) || (code ? likedSet.has(code) : false),
     official: Boolean(item.official),
     desc: typeof item.desc === 'string' ? item.desc.slice(0, 48) : undefined,

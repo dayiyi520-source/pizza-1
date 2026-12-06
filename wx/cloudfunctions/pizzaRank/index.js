@@ -203,6 +203,7 @@ function serializeLabEntry(item, openid) {
     alias: cleanAlias(item && item.alias),
     likes: clampInt(item && item.likes, 0, MAX_LAB_COUNT),
     plays: clampInt(item && item.plays, 0, MAX_LAB_COUNT),
+    bestHeight: clampInt(item && item.bestHeight, 0, MAX_HEIGHT),
     likedByMe: Boolean(openid && likesBy.includes(openid)),
     official: Boolean(item && item.official),
     desc: cleanLabDesc(item && item.desc),
@@ -237,6 +238,7 @@ async function seedOfficialActive(currentWeek) {
       openid: 'official',
       likes: old ? clampInt(old.likes, 0, MAX_LAB_COUNT) : 0,
       plays: old ? clampInt(old.plays, 0, MAX_LAB_COUNT) : 0,
+      bestHeight: old ? clampInt(old.bestHeight, 0, MAX_HEIGHT) : 0,
       likesBy: old && Array.isArray(old.likesBy) ? old.likesBy : [],
       playLimits: old && old.playLimits && typeof old.playLimits === 'object' ? old.playLimits : {},
       official: true,
@@ -287,9 +289,9 @@ exports.main = async (event = {}) => {
       const [officialRes, hotRes] = await Promise.all([
         labCol.where({ official: true }).limit(20).get(),
         labCol
-          .orderBy('likes', 'desc')
           .orderBy('plays', 'desc')
-          .orderBy('updatedAt', 'desc')
+          .orderBy('likes', 'desc')
+          .orderBy('createdAt', 'desc')
           .limit(Math.min(40, limit * 2))
           .get(),
       ]);
@@ -343,6 +345,7 @@ exports.main = async (event = {}) => {
         openid: old && old.openid ? old.openid : openid,
         likes: old ? clampInt(old.likes, 0, MAX_LAB_COUNT) : 0,
         plays: old ? clampInt(old.plays, 0, MAX_LAB_COUNT) : 0,
+        bestHeight: old ? clampInt(old.bestHeight, 0, MAX_HEIGHT) : 0,
         likesBy: old && Array.isArray(old.likesBy) ? old.likesBy : [],
         playLimits: old && old.playLimits && typeof old.playLimits === 'object' ? old.playLimits : {},
         official: Boolean(old && old.official),
@@ -370,6 +373,31 @@ exports.main = async (event = {}) => {
         existed: Boolean(old),
         entry: serializeLabEntry(docData, openid),
       };
+    }
+
+    if (action === 'labHeight') {
+      const code = cleanChallengeCode(event.code);
+      const height = clampInt(event.height, 0, MAX_HEIGHT);
+      if (!code || height <= 0) return { error: '层数无效' };
+
+      await ensureLabCollection();
+      const labCol = db.collection(LAB_COLLECTION);
+      const existing = await labCol.where({ code }).limit(1).get();
+      const doc = existing.data && existing.data[0];
+      if (!doc) return { ok: false, message: '挑战码不存在' };
+      if (doc.status === 'hidden') return { ok: false, message: '该配方已被隐藏' };
+
+      const oldBest = clampInt(doc.bestHeight, 0, MAX_HEIGHT);
+      const nextBest = Math.max(oldBest, height);
+      if (nextBest > oldBest) {
+        await labCol.doc(doc._id).update({
+          data: {
+            bestHeight: nextBest,
+            updatedAt: Date.now(),
+          },
+        });
+      }
+      return { ok: true, bestHeight: nextBest };
     }
 
     if (action === 'labLike') {

@@ -410,7 +410,7 @@ for (const p of profiles) {
     officialEntries.length >= 20 &&
       officialEntries.length === officialCore.getActiveOfficialRecipes().length &&
       officialEntries.every((e) => e.official),
-    '云端不可用时热门挑战码 fallback 到官方池（初始 20 + 每周新增）',
+    '云端不可用时热门配方 fallback 到官方池（初始 20 + 每周新增）',
     String(officialEntries.length),
   );
   check(
@@ -1348,10 +1348,10 @@ console.log('\n[4] 趣味工坊：今日怪物理局');
 }
 
 // ---------------------------------------------------------------------------
-// 5) 趣味工坊：4 张基础配方卡与四页签高级视图
+// 5) 趣味工坊：4 张基础配方卡与自由参数面板
 // ---------------------------------------------------------------------------
 
-console.log('\n[5] 趣味工坊：4 张基础配方卡与四页签高级视图');
+console.log('\n[5] 趣味工坊：4 张基础配方卡与自由参数面板');
 {
   const harness = createWxHarness(profiles[0]);
   installWx(harness.api);
@@ -1369,7 +1369,7 @@ console.log('\n[5] 趣味工坊：4 张基础配方卡与四页签高级视图')
         card.name === recipeCore.presets[idx].name &&
         JSON.stringify(card.config) === JSON.stringify(recipeCore.presets[idx].config),
     ),
-    '4 张配方卡与独家配方 4 个页签一一对应',
+    '4 张配方卡与 4 个灵感起点一一对应',
   );
 
   let allClamped = true;
@@ -1470,8 +1470,7 @@ console.log('\n[6] 趣味工坊：热门挑战码榜单');
       hotCore.hotLabResult?.status === 'disabled' &&
       hotCore.hotLabResult?.entries.length === 0 &&
       displayAfter1.length === hotCore.getActiveOfficialRecipes().length + 1 &&
-      displayAfter1[0].code === targetCode &&
-      displayAfter1[0].name === '本地测试配方' &&
+      displayAfter1.some((e) => e.code === targetCode && e.name === '本地测试配方') &&
       displayAfter1.filter((e) => e.official).length === hotCore.getActiveOfficialRecipes().length,
     '未开通云端时发布写入本地记录且不污染 cloud entries',
     `len=${displayAfter1.length}, official=${displayAfter1.filter((e) => e.official).length}`,
@@ -1479,21 +1478,22 @@ console.log('\n[6] 趣味工坊：热门挑战码榜单');
 
   await hotCore.publishCurrentLabCode('重复同码配方');
   const displayAfterDup = hotCore.getHotLabDisplayEntries();
+  const localPublished = displayAfterDup.find((e) => !e.official && e.code === targetCode);
   check(
     displayAfterDup.length === hotCore.getActiveOfficialRecipes().length + 1 &&
-      displayAfterDup[0].name === '本地测试配方',
+      localPublished?.name === '本地测试配方',
     '相同挑战码重复发布按 code 去重，本地码只保留一条并保留官方池',
     `len=${displayAfterDup.length}`,
   );
 
   // 本地点赞防重复
-  const firstEntry = displayAfterDup[0];
+  const firstEntry = displayAfterDup.find((e) => !e.official)!;
   await hotCore.likeHotLabCode(firstEntry);
   check(
     firstEntry.likes === 1 &&
       firstEntry.likedByMe === true &&
       hotCore.isLabCodeLiked(firstEntry.code),
-    '热门挑战码点赞成功并记录本地已赞标记',
+    '热门配方点赞成功并记录本地已赞标记',
     `likes=${firstEntry.likes}`,
   );
   await hotCore.likeHotLabCode(firstEntry);
@@ -1507,7 +1507,7 @@ console.log('\n[6] 趣味工坊：热门挑战码榜单');
       hotCore.activeChallengeCode === firstEntry.code &&
       hotCore.activeModeName === firstEntry.name &&
       firstEntry.plays === 1,
-    '点击热门挑战码可直接 applyChallengeCode 开玩并累计游玩次数',
+    '点击热门配方可直接 applyChallengeCode 开玩并累计挑战次数',
     `${hotCore.state}/${hotCore.activeModeName}/plays=${firstEntry.plays}`,
   );
 
@@ -1528,7 +1528,7 @@ console.log('\n[6] 趣味工坊：热门挑战码榜单');
       remixCore.labViewMode === 'ADVANCED' &&
       remixCore.remixOfCode === remixEntry.code &&
       remixCore.remixSourceName === remixEntry.name,
-    '热门码「改」载入独家配方并记录改编来源',
+    '热门配方「改编」载入独家配方并记录改编来源',
     `${remixCore.state}/${remixCore.labViewMode}/${remixCore.remixOfCode}`,
   );
   let remixPayload: { code?: string; remixOf?: string; ruleTag?: string; desc?: string } | null = null;
