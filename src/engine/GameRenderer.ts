@@ -5914,8 +5914,7 @@ export class GameRenderer {
     ctx.fillStyle = '#FFFDF5';
     ctx.strokeStyle = '#D97706';
     ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.roundRect(cardX, cardY, cardW, cardH, 20);
+    roundRectPath(ctx, cardX, cardY, cardW, cardH, 20);
     ctx.fill();
     ctx.stroke();
 
@@ -5955,8 +5954,7 @@ export class GameRenderer {
       ctx.fillStyle = isCompleted ? '#FEF3C7' : '#F3F4F6';
       ctx.strokeStyle = isTodayTarget ? '#D97706' : '#E5E7EB';
       ctx.lineWidth = isTodayTarget ? 2 : 1;
-      ctx.beginPath();
-      ctx.roundRect(x, y, colW, rowH, 10);
+      roundRectPath(ctx, x, y, colW, rowH, 10);
       ctx.fill();
       ctx.stroke();
 
