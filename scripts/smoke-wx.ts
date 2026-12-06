@@ -1507,8 +1507,14 @@ console.log('\n[6] 趣味工坊：热门挑战码榜单');
       hotCore.activeChallengeCode === firstEntry.code &&
       hotCore.activeModeName === firstEntry.name &&
       firstEntry.plays === 1,
-    '点击热门配方可直接 applyChallengeCode 开玩并累计挑战次数',
+    '点击热门配方可直接开局并累计挑战次数',
     `${hotCore.state}/${hotCore.activeModeName}/plays=${firstEntry.plays}`,
+  );
+  const playedDisplay = hotCore.getHotLabDisplayEntries().find((e) => e.code === firstEntry.code);
+  check(
+    playedDisplay?.plays === 1,
+    '挑战次数开局后列表数据源立即同步',
+    `plays=${playedDisplay?.plays}`,
   );
 
   // 工坊双 Tab：配方创作 / 挑战码广场

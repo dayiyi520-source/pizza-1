@@ -31,7 +31,8 @@ const MAX_HEIGHT = 10000;
 const MAX_STAGE = 60;
 const MAX_STARS = 180;
 const MAX_LAB_COUNT = 10000000;
-const PLAY_RATE_LIMIT_MS = 60 * 1000;
+// 同一玩家对同一码的防抖；挑战次数按“每次开局”累计，不做每分钟 1 次限制。
+const PLAY_RATE_LIMIT_MS = 5 * 1000;
 const ALLOWED_CATEGORIES = new Set(['STAGE', 'CLASSIC', 'CHALLENGE', 'WEEKLY']);
 const WEEK_KEY_REGEX = /^\d{4}-W\d{2}$/;
 const CHINA_TZ_OFFSET_MS = 8 * 60 * 60 * 1000;

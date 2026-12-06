@@ -2556,6 +2556,9 @@ export class GameCore {
 
   public restartCurrentGame(): void {
     if (this.analyticsRun) this.endAnalyticsRun('game_over');
+    if (this.isHotLabChallenge && this.activeChallengeCode.startsWith('PZ-')) {
+      this.recordLabPlayAttempt(this.activeChallengeCode);
+    }
     const keepTarget = this.challengeTarget;
     const keepOpponent = this.challengeOpponentAlias;
     const keepOriginalTarget = this.challengeOriginalTarget;
@@ -2834,6 +2837,35 @@ export class GameCore {
     return false;
   }
 
+  /** 点赞/挑战次数/最高层数更新后，同步回列表数据源，避免只能刷新才看到。 */
+  private patchHotLabEntry(code: string, patch: Partial<LabHotEntry>): void {
+    const apply = (entries?: LabHotEntry[]) => {
+      const hit = entries?.find((entry) => entry.code === code);
+      if (hit) Object.assign(hit, patch);
+    };
+    apply(this.hotLabResult?.entries);
+    apply(this.hotLabResult?.localEntries);
+  }
+
+  /** 每次开局/再来一局都记一次挑战；5 秒内重复点击由云端防抖。 */
+  private recordLabPlayAttempt(code: string): void {
+    const all = [
+      ...(this.hotLabResult?.entries ?? []),
+      ...(this.hotLabResult?.localEntries ?? []),
+    ];
+    const local = all.find((entry) => entry.code === code);
+    if (local) {
+      const next = (local.plays ?? 0) + 1;
+      local.plays = next;
+      this.patchHotLabEntry(code, { plays: next });
+    }
+    void this.platform.cloudLabPlay(code).then((res) => {
+      if (res.ok && typeof res.plays === 'number') {
+        this.patchHotLabEntry(code, { plays: res.plays });
+      }
+    });
+  }
+
   public async likeHotLabCode(entry: LabHotEntry): Promise<void> {
     const upper = entry.code.trim().toUpperCase();
     if (this.isLabCodeLiked(upper) || entry.likedByMe) {
@@ -2845,11 +2877,13 @@ export class GameCore {
     if (res.ok) {
       entry.likedByMe = true;
       entry.likes = typeof res.likes === 'number' ? res.likes : entry.likes + 1;
+      this.patchHotLabEntry(upper, { likes: entry.likes, likedByMe: true });
       this.platform.playSound('victory');
       this.showToast(`已点赞「${entry.name}」`);
     } else if (res.alreadyLiked) {
       entry.likedByMe = true;
       if (typeof res.likes === 'number') entry.likes = res.likes;
+      this.patchHotLabEntry(upper, { likes: entry.likes, likedByMe: true });
       this.showToast('你已经赞过这条配方啦');
     } else {
       this.showToast(res.message || '点赞失败，请重试');
@@ -2885,7 +2919,7 @@ export class GameCore {
     this.challengeTarget = null;
     this.challengeOpponentAlias = '';
     this.challengeOriginalTarget = 0;
-    entry.plays += 1;
+    this.recordLabPlayAttempt(entry.code);
     if (entry.official) {
       this.trackEvent('official_code_play', {
         code: entry.code,
@@ -2893,7 +2927,6 @@ export class GameCore {
         target_height: entry.targetHeight ?? 0,
       });
     }
-    void this.platform.cloudLabPlay(entry.code);
     return true;
   }
 
@@ -5210,12 +5243,9 @@ export class GameCore {
     if (!code.startsWith('PZ-') || this.stack.length <= 0) return;
     void this.platform.cloudLabHeight(code, this.stack.length).then((res) => {
       if (!res.ok || !res.bestHeight) return;
-      const sync = (entries?: LabHotEntry[]) => {
-        const hit = entries?.find((entry) => entry.code === code);
-        if (hit) hit.bestHeight = Math.max(hit.bestHeight ?? 0, res.bestHeight ?? 0);
-      };
-      sync(this.hotLabResult?.entries);
-      sync(this.hotLabResult?.localEntries);
+      this.patchHotLabEntry(code, {
+        bestHeight: Math.max(0, res.bestHeight ?? 0),
+      });
     });
   }
 

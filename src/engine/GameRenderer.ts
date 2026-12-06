@@ -5039,7 +5039,7 @@ export class GameRenderer {
       weekly.themeName,
       bx + 78,
       by + 19,
-      bw - 178,
+      bw - 88,
       '900 14px system-ui, "PingFang SC", sans-serif',
       '#FFFBEB',
       'left',
@@ -5050,27 +5050,11 @@ export class GameRenderer {
       weekly.tag,
       bx + 10,
       by + 46,
-      bw - 108,
+      bw - 20,
       '700 10.5px system-ui, "PingFang SC", sans-serif',
       '#FDE68A',
       'left',
     );
-
-    this.ui.drawButton(ctx, {
-      id: 'rank_weekly_play',
-      rect: { x: bx + bw - 90, y: by + 15, w: 80, h: 38 },
-      label: '立即挑战',
-      bgTop: '#FB923C',
-      bgBottom: '#EA580C',
-      lipColor: '#9A3412',
-      outlineColor: '#FEF3C7',
-      fontSize: 12.5,
-      radius: 10,
-      onClick: () => {
-        this.platform.playSound('click');
-        this.core.startWeeklyChallenge();
-      },
-    });
 
     const rank = this.core.cloudRanks.WEEKLY;
     const loading = Boolean(this.core.cloudRankLoading.WEEKLY);

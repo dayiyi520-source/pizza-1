@@ -419,7 +419,7 @@ export class CloudLeaderboard {
     return { ok: true, likes: res.data.likes, message: '点赞成功' };
   }
 
-  /** 记录热门挑战码游玩次数（云端按 openid + code 每分钟限 1 次）。 */
+  /** 记录热门挑战码游玩次数（每次开局计数，云端 5 秒防抖，避免误触重复）。 */
   /** 上报本局最高层数；服务端只保留 max，官方码和玩家码都适用。 */
   public async labHeight(rawCode: string, height: number): Promise<LabHeightResult> {
     const code = sanitizeChallengeCode(rawCode);
