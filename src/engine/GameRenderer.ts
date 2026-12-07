@@ -123,6 +123,7 @@ export class GameRenderer {
         break;
       case 'PLAYING':
         this.drawPlayingHUD(ctx);
+        if (this.core.preRunLoadoutOpen) this.drawPreRunLoadout(ctx);
         break;
       case 'PAUSED':
         this.drawPlayingHUD(ctx);
@@ -1370,27 +1371,11 @@ export class GameRenderer {
       ctx.stroke();
     }
 
-    this.ui.drawButton(ctx, {
-      id: 'title_supply',
-      rect: { x: 68, y: 16, w: 44, h: 44 },
-      label: '补给',
-      bgTop: '#34D399',
-      bgBottom: '#059669',
-      lipColor: '#064E3B',
-      outlineColor: '#D1FAE5',
-      fontSize: 12,
-      radius: 12,
-      onClick: () => {
-        this.platform.playSound('click');
-        this.core.openSupply('TITLE');
-      },
-    });
-
     // 顶部左侧第三个位置：游戏圈入口（仅微信端且配置了 openlink 时显示）
     if (this.platform.isGameClubEnabled()) {
       this.ui.drawButton(ctx, {
         id: 'title_game_club',
-        rect: { x: 122, y: 16, w: 44, h: 44 },
+        rect: { x: 68, y: 16, w: 44, h: 44 },
         label: '圈子',
         bgTop: '#38BDF8',
         bgBottom: '#0284C7',
@@ -3031,12 +3016,13 @@ export class GameRenderer {
           const runCount = this.core.runBoosters[b.type];
           const hasRunStock = runCount > 0;
           const hadSupply = this.core.boosters[b.type] > 0;
+          const canAd = !this.core.activeStage && runCount < 2 && this.core.runBoosterAdClaims[b.type] < 1;
           const bx = slotStartX + idx * (slotW + slotGap);
           this.ui.drawButton(ctx, {
             id: `hud_boost_${b.type}`,
             rect: { x: bx, y: 592, w: slotW, h: 48 },
             label: b.title,
-            subLabel: hasRunStock ? `可用 ×${runCount}` : hadSupply ? '已用完' : '无库存',
+            subLabel: hasRunStock ? `可用 ×${runCount}` : canAd ? '看广告+1' : hadSupply ? '已用完' : '无库存',
             bgTop: b.active ? '#0E7490' : hasRunStock ? '#78350F' : '#2D1408',
             bgBottom: b.active ? '#164E63' : hasRunStock ? '#451A03' : '#1A0B04',
             lipColor: '#160903',
@@ -5552,6 +5538,139 @@ export class GameRenderer {
     }
   }
 
+  /** 非闯关开局前的轻量补给面板：只展示本局可带数量与看广告 +1。 */
+  private drawPreRunLoadout(ctx: CanvasRenderingContext2D): void {
+    const w = LOGICAL_WIDTH;
+    const h = LOGICAL_HEIGHT;
+    const cx = w / 2;
+    this.ui.registerButton({
+      id: 'loadout_blocker',
+      rect: { x: 0, y: 0, w, h },
+      label: '',
+      bgTop: '',
+      bgBottom: '',
+      lipColor: '',
+      onClick: () => {},
+    });
+
+    ctx.save();
+    this.fillViewport(ctx, 'rgba(10, 5, 2, 0.86)');
+    const mx = 18;
+    const my = 104;
+    const mw = w - 36;
+    const mh = 478;
+    roundRectPath(ctx, mx, my, mw, mh, 20);
+    ctx.fillStyle = '#2A1409';
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = 'rgba(253, 224, 71, 0.7)';
+    ctx.stroke();
+
+    drawOutlinedText(
+      ctx,
+      '本局补给',
+      cx,
+      my + 35,
+      '900 21px system-ui, "PingFang SC", sans-serif',
+      '#FDE047',
+      '#3B1A08',
+      4,
+    );
+    drawFittedText(
+      ctx,
+      '每日免费 1 个 · 每局每种最多带 2 个',
+      cx,
+      my + 58,
+      mw - 36,
+      '700 10.5px system-ui, "PingFang SC", sans-serif',
+      '#FDE68A',
+      'center',
+    );
+
+    const defs: Array<{ type: BoosterType; title: string; desc: string; color: string }> = [
+      { type: 'shield', title: '稳塔护盾', desc: '8 秒防倾倒', color: '#22D3EE' },
+      { type: 'honey', title: '双倍蜂蜜', desc: '5 次得分 ×2', color: '#FDE047' },
+      { type: 'glaze', title: '糖霜环', desc: '连续 3 次高分', color: '#FB923C' },
+      { type: 'magnet', title: '精准磁吸', desc: '3 次吸附 · 首投 Perfect', color: '#C084FC' },
+    ];
+    const rowX = mx + 14;
+    const rowW = mw - 28;
+    defs.forEach((item, idx) => {
+      const ry = my + 78 + idx * 72;
+      roundRectPath(ctx, rowX, ry, rowW, 62, 12);
+      ctx.fillStyle = 'rgba(69, 26, 3, 0.9)';
+      ctx.fill();
+      ctx.lineWidth = 1.2;
+      ctx.strokeStyle = item.color;
+      ctx.stroke();
+      ctx.font = '900 13px system-ui, "PingFang SC", sans-serif';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#FFFBEB';
+      ctx.fillText(item.title, rowX + 14, ry + 21);
+      ctx.font = '700 9.5px system-ui, "PingFang SC", sans-serif';
+      ctx.fillStyle = '#D6D3D1';
+      ctx.fillText(item.desc, rowX + 14, ry + 42);
+      const count = this.core.runBoosters[item.type];
+      ctx.font = '900 12px system-ui, sans-serif';
+      ctx.fillStyle = '#FDE047';
+      ctx.textAlign = 'right';
+      ctx.fillText(`${count}/2`, rowX + rowW - 104, ry + 31);
+
+      const canAd = count < 2 && this.core.runBoosterAdClaims[item.type] < 1;
+      if (canAd) {
+        this.ui.drawButton(ctx, {
+          id: `loadout_ad_${item.type}`,
+          rect: { x: rowX + rowW - 94, y: ry + 15, w: 82, h: 32 },
+          label: '广告 +1',
+          bgTop: '#A78BFA',
+          bgBottom: '#7C3AED',
+          lipColor: '#4C1D95',
+          outlineColor: '#EDE9FE',
+          textColor: '#FFFFFF',
+          fontSize: 11,
+          radius: 9,
+          disabled: this.core.isAdBusy,
+          onClick: () => {
+            void this.core.watchAdForRunBooster(item.type);
+          },
+        });
+      } else {
+        this.ui.drawButton(ctx, {
+          id: `loadout_ad_${item.type}`,
+          rect: { x: rowX + rowW - 94, y: ry + 15, w: 82, h: 32 },
+          label: count >= 2 ? '已带满' : '广告已用',
+          bgTop: '#4B5563',
+          bgBottom: '#374151',
+          lipColor: '#1F2937',
+          outlineColor: 'rgba(209, 213, 219, 0.35)',
+          textColor: '#D1D5DB',
+          fontSize: 10.5,
+          radius: 9,
+          disabled: true,
+          onClick: () => {},
+        });
+      }
+    });
+
+    this.ui.drawButton(ctx, {
+      id: 'loadout_start',
+      rect: { x: mx + 28, y: my + mh - 60, w: mw - 56, h: 44 },
+      label: '开始本局挑战',
+      bgTop: '#FB923C',
+      bgBottom: '#EA580C',
+      lipColor: '#9A3412',
+      outlineColor: '#FEF3C7',
+      textColor: '#FFFFFF',
+      fontSize: 15,
+      radius: 14,
+      onClick: () => {
+        this.core.confirmPreRunLoadout();
+      },
+    });
+    ctx.restore();
+  }
+
   private drawGameOverModal(ctx: CanvasRenderingContext2D): void {
     const w = LOGICAL_WIDTH;
     const h = LOGICAL_HEIGHT;
@@ -6099,7 +6218,7 @@ export class GameRenderer {
       ctx,
       `当前称号：${this.core.getActiveTitle().name} · 签到解锁外观/称号`,
       cx,
-      cardY + 330,
+      cardY + 316,
       cardW - 40,
       '600 10.5px system-ui, "PingFang SC", sans-serif',
       '#92400E',
@@ -6110,6 +6229,26 @@ export class GameRenderer {
     const btnW = 126;
     const btnH = 42;
     const btnY = cardY + cardH - 58;
+
+    if (this.core.canSigninMakeup()) {
+      this.ui.drawButton(ctx, {
+        id: 'signin_makeup',
+        rect: { x: cx - 100, y: cardY + 338, w: 200, h: 30 },
+        label: '看广告补签昨天',
+        bgTop: '#A78BFA',
+        bgBottom: '#7C3AED',
+        lipColor: '#4C1D95',
+        outlineColor: '#EDE9FE',
+        textColor: '#FFFFFF',
+        fontSize: 11,
+        radius: 10,
+        disabled: this.core.isAdBusy,
+        onClick: () => {
+          this.platform.playSound('click');
+          void this.core.makeupSigninWithAd();
+        },
+      });
+    }
 
     this.ui.drawButton(ctx, {
       id: 'signin_close',
@@ -6747,10 +6886,10 @@ export class GameRenderer {
       desc: string;
       color: string;
     }> = [
-      { type: 'shield', icon: '护盾', name: '稳塔护盾', desc: '扶正倾斜高塔并开启 6 秒防倒护盾', color: '#22D3EE' },
+      { type: 'shield', icon: '护盾', name: '稳塔护盾', desc: '扶正倾斜高塔并开启 8 秒防倒护盾', color: '#22D3EE' },
       { type: 'honey', icon: '双倍', name: '双倍蜂蜜', desc: '接下来 5 次落盘得分直接翻倍 ×2', color: '#FDE047' },
       { type: 'glaze', icon: '糖霜', name: '金色糖霜环', desc: '接下来连续 3 块出现金色糖霜奖励环', color: '#FB923C' },
-      { type: 'magnet', icon: '磁吸', name: '精准磁吸', desc: '下 3 次落盘居中吸附并拓宽接盘判定', color: '#C084FC' },
+      { type: 'magnet', icon: '磁吸', name: '精准磁吸', desc: '下 3 次落盘居中吸附，首投必 Perfect', color: '#C084FC' },
     ];
 
     items.forEach((item, idx) => {

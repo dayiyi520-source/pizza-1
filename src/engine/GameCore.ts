@@ -273,6 +273,8 @@ export interface DailySigninState {
   lastCheckDate: string;
   claimedToday: boolean;
   totalSignins: number;
+  /** 最近一次看广告补签的日期（本地日期）。 */
+  makeupDate?: string;
 }
 
 export interface PizzaSkinMeta extends PizzaSkinPaint {
@@ -803,10 +805,10 @@ function buildCampaignStages(): StageDefinition[] {
 
 export const CAMPAIGN_STAGES: StageDefinition[] = buildCampaignStages();
 
-export const MAX_BOOSTER_STOCK = 10;
+export const MAX_BOOSTER_STOCK = 4;
 
 /** 每日免费赠送的每种道具数量 */
-export const FREE_DAILY_BOOSTERS = 2;
+export const FREE_DAILY_BOOSTERS = 1;
 
 /** 每种道具每日通过广告获取的上限 */
 export const BOOSTER_AD_DAILY_CAP = 5;
@@ -996,11 +998,17 @@ export class GameCore {
   };
   public runBoosters: BoosterInventory = { shield: 0, honey: 0, glaze: 0, magnet: 0 };
   public shieldBoostTimer = 0;
-  public readonly shieldBoostDuration = 6.0;
+  public readonly shieldBoostDuration = 8.0;
   public honeyBoostDrops = 0;
   public glazeBoostRemaining = 0;
   public boosterGlazeRing: GlazeRing | null = null;
   public magnetDropsRemaining = 0;
+  /** 磁吸激活后的第一次落盘强制 Perfect。 */
+  public magnetPerfectPending = false;
+  /** 本局每种道具是否已看过广告补 1 个。 */
+  public runBoosterAdClaims: BoosterInventory = { shield: 0, honey: 0, glaze: 0, magnet: 0 };
+  /** 非闯关开局前的本局补给面板。 */
+  public preRunLoadoutOpen = false;
   public revivedThisRun = false;
   public isAdBusy = false;
   public completedRunsCount = 0;
@@ -1624,6 +1632,43 @@ export class GameCore {
     this.platform.saveData(STORAGE_SIGNIN_KEY, JSON.stringify(this.signinState));
   }
 
+  /** 昨天断签且今天还没签时，允许看广告补签一次。 */
+  public canSigninMakeup(): boolean {
+    this.ensureSigninDate();
+    const today = this.todayKey();
+    const yesterday = this.yesterdayKey();
+    if (!this.signinState.lastCheckDate) return false;
+    if (this.signinState.claimedToday) return false;
+    if (this.signinState.makeupDate === today) return false;
+    return this.signinState.lastCheckDate !== today && this.signinState.lastCheckDate !== yesterday;
+  }
+
+  /** 看广告补签昨天：恢复连续签到 +1、累计 +1；今天的签到仍可继续。 */
+  public async makeupSigninWithAd(): Promise<boolean> {
+    if (!this.canSigninMakeup() || this.isAdBusy) return false;
+    this.isAdBusy = true;
+    this.trackEvent('ad_request', { placement: 'signin_makeup', mode: this.state });
+    const result = await this.platform.showRewardedAd('signin_makeup', '看广告补签昨天 · 恢复连续签到');
+    this.isAdBusy = false;
+    this.trackAdResult('signin_makeup', result, 'signin_makeup');
+    if (result !== 'rewarded') {
+      this.showAdFailureToast(result);
+      return false;
+    }
+    const today = this.todayKey();
+    this.signinState.lastCheckDate = this.yesterdayKey();
+    this.signinState.streakDays = Math.max(1, this.signinState.streakDays + 1);
+    this.signinState.totalSignins = (this.signinState.totalSignins || 0) + 1;
+    this.signinState.makeupDate = today;
+    this.saveSigninState();
+    this.trackEvent('signin_makeup', {
+      streak: this.signinState.streakDays,
+      total: this.signinState.totalSignins,
+    });
+    this.showToast('已补签昨天，连续签到已恢复；今天还可以继续签到', 3.2);
+    return true;
+  }
+
   public openSigninModal(): void {
     this.ensureSigninDate();
     this.previousState = this.state;
@@ -1786,6 +1831,7 @@ export class GameCore {
     this.resetRunState();
     this.setRunSeed(`weekly|v1|${weekKey}|${code}`);
     this.state = 'PLAYING';
+    this.preRunLoadoutOpen = true;
     this.platform.noteRunStarted();
     this.beginAnalyticsRun('weekly', { week_key: weekKey, theme: themeName });
   }
@@ -1798,31 +1844,28 @@ export class GameCore {
     return `${d.getFullYear()}-${m}-${day}`;
   }
 
-  /** 跨天重置：清空广告计数与赠送标记（不改变已有库存）。 */
+  /** 跨天重置：道具改为每日补给制，不做跨天继承。 */
   private ensureBoosterDailyDate(): void {
     const today = this.todayKey();
     if (this.boosterDaily.date === today) return;
     this.boosterDaily = {
       date: today,
-      freeGranted: false,
+      freeGranted: true,
       adCounts: { shield: 0, honey: 0, glaze: 0, magnet: 0 },
     };
+    for (const type of BOOSTER_TYPES) {
+      this.boosters[type] = FREE_DAILY_BOOSTERS;
+    }
+    this.saveBoosters();
     this.saveBoosterDaily();
   }
 
-  /** 每日首次进入时赠送每种道具 2 个（幂等，多次调用不会重复发）。 */
+  /** 每日补给已在跨天时重置为每种 1 个；这里只做幂等占位，不再叠加。 */
   public ensureDailyBoosterGift(showToast = true): void {
     this.ensureBoosterDailyDate();
     if (this.boosterDaily.freeGranted) return;
     this.boosterDaily.freeGranted = true;
-    for (const type of BOOSTER_TYPES) {
-      this.boosters[type] = Math.min(MAX_BOOSTER_STOCK, this.boosters[type] + FREE_DAILY_BOOSTERS);
-    }
-    this.saveBoosters();
     this.saveBoosterDaily();
-    if (showToast) {
-      this.showToast(`每日补给已发放：4 种道具各 +${FREE_DAILY_BOOSTERS} 个`, 2.6);
-    }
   }
 
   /** 今日该道具还能通过广告获取几次。 */
@@ -2322,11 +2365,12 @@ export class GameCore {
     this.resetRunState();
     this.setRunSeed(`classic|${Date.now()}|${Math.random()}`);
     this.state = 'PLAYING';
+    this.preRunLoadoutOpen = true;
     this.platform.noteRunStarted();
     this.beginAnalyticsRun('classic');
     const brought = Object.values(this.runBoosters).reduce((a, b) => a + b, 0);
-    if (brought > 0) {
-      this.showToast(`已从补给站带入 ${brought} 件道具（每样最多 2 个）`, 2.2);
+    if (brought > 0 && !this.preRunLoadoutOpen) {
+      this.showToast(`已带入本局 ${brought} 件道具（每样最多 2 个）`, 2.2);
     }
   }
 
@@ -2609,6 +2653,7 @@ export class GameCore {
     this.resetRunState();
     this.setRunSeed(`challenge|v1|${code}`);
     this.state = 'PLAYING';
+    this.preRunLoadoutOpen = true;
     this.platform.noteRunStarted();
     this.beginAnalyticsRun(fromLab ? 'lab' : 'challenge', { code });
   }
@@ -3066,6 +3111,7 @@ export class GameCore {
     this.resetRunState();
     this.setRunSeed(`lab_daily|v1|${dateKey}|${code}`);
     this.state = 'PLAYING';
+    this.preRunLoadoutOpen = true;
     this.platform.noteRunStarted();
     this.beginAnalyticsRun('lab_daily', { recipe: recipe.id });
   }
@@ -3402,6 +3448,7 @@ export class GameCore {
     this.challengeTarget = { height: info.targetHeight, score: 0 };
     this.setRunSeed(`daily|v1|${info.dateKey}|${info.code}`);
     this.state = 'PLAYING';
+    this.preRunLoadoutOpen = true;
     this.platform.noteRunStarted();
     this.beginAnalyticsRun('daily', { target_height: info.targetHeight });
   }
@@ -3479,8 +3526,10 @@ export class GameCore {
     const info = meta[type];
     this.isAdBusy = true;
     this.showToast('正在加载广告…', 1.2);
+    this.trackEvent('ad_request', { placement: info.placement, mode: this.getCurrentAnalyticsMode(), type });
     const result = await this.platform.showRewardedAd(info.placement, info.title);
     this.isAdBusy = false;
+    this.trackAdResult(info.placement, result, type);
     if (result === 'rewarded') {
       this.boosters[type] = Math.min(MAX_BOOSTER_STOCK, this.boosters[type] + 1);
       this.boosterDaily.adCounts[type] = Math.min(
@@ -3511,16 +3560,74 @@ export class GameCore {
     }
   }
 
+  public confirmPreRunLoadout(): void {
+    this.preRunLoadoutOpen = false;
+    this.platform.playSound('click');
+  }
+
+  /** 本局每种道具可看一次广告 +1；只在非闯关局内生效。 */
+  public async watchAdForRunBooster(type: BoosterType): Promise<boolean> {
+    if (this.activeStage || this.state !== 'PLAYING' || this.isAdBusy) return false;
+    if (this.runBoosters[type] >= 2) {
+      this.showToast('本局该道具已带满 2 个');
+      return false;
+    }
+    if (this.runBoosterAdClaims[type] >= 1) {
+      this.showToast('本局这个道具的广告补给已用过');
+      return false;
+    }
+    const meta: Record<BoosterType, { placement: 'booster_shield' | 'booster_honey' | 'booster_glaze' | 'booster_magnet'; title: string }> = {
+      shield: { placement: 'booster_shield', title: '看广告补给 稳塔护盾 ×1' },
+      honey: { placement: 'booster_honey', title: '看广告补给 双倍蜂蜜 ×1' },
+      glaze: { placement: 'booster_glaze', title: '看广告补给 糖霜环 ×1' },
+      magnet: { placement: 'booster_magnet', title: '看广告补给 精准磁吸 ×1' },
+    };
+    this.isAdBusy = true;
+    this.trackEvent('ad_request', { placement: meta[type].placement, mode: this.getCurrentAnalyticsMode(), type });
+    const result = await this.platform.showRewardedAd(meta[type].placement, meta[type].title);
+    this.isAdBusy = false;
+    this.trackAdResult(meta[type].placement, result, type);
+    if (result !== 'rewarded') {
+      this.showAdFailureToast(result);
+      return false;
+    }
+    this.runBoosters[type] = Math.min(2, this.runBoosters[type] + 1);
+    this.runBoosterAdClaims[type] = 1;
+    this.platform.playSound('victory');
+    this.showToast(`本局补给：${type === 'shield' ? '稳塔护盾' : type === 'honey' ? '双倍蜂蜜' : type === 'glaze' ? '糖霜环' : '精准磁吸'} ×1`, 2.2);
+    return true;
+  }
+
+  private trackAdResult(
+    placement: string,
+    result: 'rewarded' | 'cancelled' | 'unavailable' | 'error',
+    type?: string,
+  ): void {
+    if (result === 'rewarded' || result === 'cancelled') {
+      this.trackEvent('ad_show', { placement, type: type ?? '' });
+    }
+    this.trackEvent('ad_close', { placement, result, type: type ?? '' });
+    if (result === 'rewarded') {
+      this.trackEvent('ad_reward', { placement, result, type: type ?? '' });
+    } else if (result === 'cancelled') {
+      this.trackEvent('ad_cancel', { placement, type: type ?? '' });
+    } else if (result === 'unavailable') {
+      this.trackEvent('ad_no_fill', { placement, type: type ?? '' });
+    } else {
+      this.trackEvent('ad_error', { placement, type: type ?? '' });
+    }
+  }
+
   public useRunBooster(type: BoosterType): void {
     // 仅在无尽关卡内有效；主厨闯关禁用道具；局内不弹广告，只可使用开局带入的道具
     if (this.activeStage || this.state !== 'PLAYING' || this.isCollapsing || this.isAdBusy) return;
     if (this.runBoosters[type] <= 0) {
-      this.platform.playSound('wobble');
-      this.showToast(
-        this.boosters[type] <= 0
-          ? '补给站暂无该道具，请在主界面「补给」看广告获取'
-          : '本局该道具已用完（每样最多带入 2 个）',
-      );
+      if (this.runBoosterAdClaims[type] < 1) {
+        void this.watchAdForRunBooster(type);
+      } else {
+        this.platform.playSound('wobble');
+        this.showToast('本局该道具已用完，且本局广告补给已用过');
+      }
       return;
     }
 
@@ -3547,7 +3654,7 @@ export class GameCore {
       this.platform.playSound('anchor');
       this.spawnRing(cx, topY, 128, '#67E8F9', 4.5);
       this.spawnBurst(cx, topY, '#67E8F9', 16, 'star');
-      this.showToast('道具稳塔护盾已激活（6秒防倾倒）', 2.2);
+      this.showToast('道具稳塔护盾已激活（8秒防倾倒）', 2.2);
     } else if (type === 'honey') {
       this.honeyBoostDrops += 5;
       this.platform.playSound('special');
@@ -3563,10 +3670,11 @@ export class GameCore {
       this.showToast('道具金色糖霜环已激活！接下来连续出现 3 次', 2.3);
     } else if (type === 'magnet') {
       this.magnetDropsRemaining += 3;
+      this.magnetPerfectPending = true;
       this.platform.playSound('special');
       this.spawnRing(cx, topY, 108, '#C084FC', 4.0);
       this.spawnBurst(cx, topY, '#E9D5FF', 14, 'star');
-      this.showToast(`精准磁吸已激活（${this.magnetDropsRemaining} 次吸附居中）`, 2.2);
+      this.showToast(`精准磁吸已激活（${this.magnetDropsRemaining} 次吸附居中，首投必 Perfect）`, 2.2);
     }
   }
 
@@ -3621,8 +3729,10 @@ export class GameCore {
     }
     this.isAdBusy = true;
     this.showToast('正在加载广告…', 1.2);
+    this.trackEvent('ad_request', { placement: 'revive', mode: this.getCurrentAnalyticsMode() });
     const result = await this.platform.showRewardedAd('revive', '看广告满血复活 · 稳塔继续挑战');
     this.isAdBusy = false;
+    this.trackAdResult('revive', result);
     if (result !== 'rewarded') {
       this.showAdFailureToast(result);
       return;
@@ -3699,6 +3809,9 @@ export class GameCore {
     this.glazeBoostRemaining = 0;
     this.boosterGlazeRing = null;
     this.magnetDropsRemaining = 0;
+    this.magnetPerfectPending = false;
+    this.runBoosterAdClaims = { shield: 0, honey: 0, glaze: 0, magnet: 0 };
+    this.preRunLoadoutOpen = false;
     // 非闯关模式允许带入道具作为消耗口；每样最多 2 个，不因“同码公平”禁用。
     this.runBoosters = this.activeStage
       ? { shield: 0, honey: 0, glaze: 0, magnet: 0 }
@@ -3852,6 +3965,8 @@ export class GameCore {
       }
       return;
     }
+
+    if (this.preRunLoadoutOpen) return;
 
     if (this.state !== 'PAUSED' && this.state !== 'HOW_TO_PLAY' && this.state !== 'SUPPLY') {
       this.updateParticles(dt);
@@ -4308,6 +4423,13 @@ export class GameCore {
       fp.x += pull * dt;
     }
 
+    // 磁吸第一次落盘：接近塔顶时强制居中，保证这次是 Perfect。
+    if (!fp.missed && this.magnetPerfectPending && this.magnetDropsRemaining > 0) {
+      const snapT = Math.max(0, Math.min(1, (fp.y - (targetScreenY - 120)) / 100));
+      fp.x += (targetCenterX - fp.x) * Math.min(1, snapT);
+      if (fp.y > targetScreenY - 18) fp.x = targetCenterX;
+    }
+
     // 下落途中预判必失：提前慢动作，让最后一块缓缓砸向塔顶
     if (!fp.missed && !fp.doomed && fp.y > targetScreenY - 130) {
       const deltaX = fp.x - targetCenterX;
@@ -4398,7 +4520,7 @@ export class GameCore {
     }
 
     const effectiveFriction = this.getEffectiveFriction();
-    const isPerfect = absDelta <= 8.5;
+    const isPerfect = absDelta <= 8.5 || this.magnetPerfectPending;
     const isGreat = !isPerfect && absDelta <= 21;
 
     const stickyMod = flavor.specialEffect === 'sticky_cheese' ? 0.45 : 1.0;
@@ -4520,6 +4642,9 @@ export class GameCore {
 
     if (this.magnetDropsRemaining > 0) {
       this.magnetDropsRemaining -= 1;
+    }
+    if (this.magnetPerfectPending) {
+      this.magnetPerfectPending = false;
     }
 
     const hadHoneyBoost = this.honeyBoostDrops > 0;

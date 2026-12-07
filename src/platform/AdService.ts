@@ -20,7 +20,8 @@ export type AdPlacement =
   | 'booster_shield'
   | 'booster_honey'
   | 'booster_glaze'
-  | 'booster_magnet';
+  | 'booster_magnet'
+  | 'signin_makeup';
 
 export type InterstitialScene = 'stage_clear' | 'game_over' | 'menu';
 
@@ -47,6 +48,7 @@ const PLACEMENT_TO_UNIT: Record<AdPlacement, RewardedUnitKey> = {
   booster_honey: 'booster',
   booster_glaze: 'booster',
   booster_magnet: 'booster',
+  signin_makeup: 'booster',
 };
 
 function localDateKey(date = new Date()): string {

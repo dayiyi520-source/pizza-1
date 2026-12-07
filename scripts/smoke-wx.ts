@@ -877,6 +877,7 @@ console.log('\n[1b] 返回主页清理残留');
   // 触感反馈（Perfect 轻震 / 倒塌重震）与倒塌两段式（慢动作 → 炸开冲击特效）
   harness.vibrations.length = 0;
   core.startClassicGame();
+  core.confirmPreRunLoadout();
   core.combo = 5;
   core.fallingPizza = {
     active: true,
@@ -899,6 +900,7 @@ console.log('\n[1b] 返回主页清理残留');
 
   harness.vibrations.length = 0;
   core.startClassicGame();
+  core.confirmPreRunLoadout();
   core.stack = Array.from({ length: 6 }, (_, i) => ({
     id: i + 1,
     flavorIndex: i % 4,
@@ -946,6 +948,7 @@ console.log('\n[1b] 返回主页清理残留');
   // 失败预判：最后一块还没落地、但已明显偏离塔顶时，提前进入慢动作
   const doomedCore = new GameCore(adapter);
   doomedCore.startClassicGame();
+  doomedCore.confirmPreRunLoadout();
   doomedCore.stack = core.stack.slice(0, 3).map((item, i) => ({ ...item, id: i + 1 }));
   doomedCore.fallingPizza = {
     active: true,
@@ -965,6 +968,7 @@ console.log('\n[1b] 返回主页清理残留');
   // 物理微弹跳反弹与精准连击规则测试
   const comboCore = new GameCore(adapter);
   comboCore.startClassicGame();
+  comboCore.confirmPreRunLoadout();
   (comboCore as unknown as { handlePizzaLanding(dx: number, off: number, ty: number): void }).handlePizzaLanding(0, 0, 500);
   check(comboCore.combo === 1, '第1块披萨完美落盘 combo=1');
   check((comboCore.stack[0].bounceVel ?? 0) < 0, '落盘产生物理向上微反弹初速度 (bounceVel < 0)');
@@ -1664,6 +1668,35 @@ console.log('\n[6] 趣味工坊：热门挑战码榜单');
     JSON.stringify(boosterCore.runBoosters),
   );
   boosterCore.returnToTitle();
+
+  // 新版道具经济：每日免费 1、跨天重置、非闯关局前补给面板
+  const economyCore = new GameCore(adapter);
+  check(
+    economyCore.boosters.shield === 1 &&
+      economyCore.boosters.honey === 1 &&
+      economyCore.boosters.glaze === 1 &&
+      economyCore.boosters.magnet === 1,
+    '每日免费补给为每种 1 个',
+  );
+  economyCore.boosters = { shield: 4, honey: 4, glaze: 4, magnet: 4 };
+  economyCore.boosterDaily.date = '2000-01-01';
+  economyCore.ensureDailyBoosterGift(false);
+  check(
+    economyCore.boosters.shield === 1 && economyCore.boosters.magnet === 1,
+    '跨天后道具重置为 1 个，不继承旧库存',
+  );
+  economyCore.startClassicGame();
+  check(economyCore.preRunLoadoutOpen === true, '非闯关开局前打开本局补给面板');
+  economyCore.confirmPreRunLoadout();
+  check(economyCore.preRunLoadoutOpen === false, '确认后关闭本局补给面板');
+  check(economyCore.shieldBoostDuration === 8, '护盾持续 8 秒');
+  economyCore.useRunBooster('magnet');
+  check(economyCore.magnetPerfectPending === true, '磁吸激活后首投标记为必 Perfect');
+
+  const makeupCore = new GameCore(adapter);
+  makeupCore.signinState.lastCheckDate = '2000-01-01';
+  makeupCore.signinState.claimedToday = false;
+  check(makeupCore.canSigninMakeup(), '断签后可以看广告补签昨天');
 
   adapter.destroy();
 }
