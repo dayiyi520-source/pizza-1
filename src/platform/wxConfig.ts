@@ -10,7 +10,7 @@
  * 此时广告按钮会提示"广告暂未开放"，不会崩溃，也不会有任何收入。
  */
 /** 小游戏版本号：上传时填写一致的值，便于在玩家/测试者日志里确认跑的是哪个包。 */
-export const GAME_VERSION = '1.1.4';
+export const GAME_VERSION = '1.1.5';
 
 export const WX_AD_UNITS = {
   rewarded: {
@@ -18,6 +18,8 @@ export const WX_AD_UNITS = {
     revive: 'adunit-1caf4d1360945b11',
     /** 补给站道具 */
     booster: 'adunit-77f14901ebcadf93',
+    /** 签到补签 */
+    signinMakeup: 'adunit-8833bae2aadf5ac0',
   },
   /** 插屏（过关/失败返回菜单的过渡） */
   interstitial: '',

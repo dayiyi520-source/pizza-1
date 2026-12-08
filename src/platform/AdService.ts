@@ -48,7 +48,7 @@ const PLACEMENT_TO_UNIT: Record<AdPlacement, RewardedUnitKey> = {
   booster_honey: 'booster',
   booster_glaze: 'booster',
   booster_magnet: 'booster',
-  signin_makeup: 'booster',
+  signin_makeup: 'signinMakeup',
 };
 
 function localDateKey(date = new Date()): string {
@@ -265,6 +265,7 @@ export class AdService {
       unitConfigured: {
         revive: this.unitConfigured('revive'),
         booster: this.unitConfigured('booster'),
+        signinMakeup: this.unitConfigured('signinMakeup'),
       },
       interstitialConfigured: this.interstitialConfigured(),
       rewardedToday: { ...cfg.rewarded },
@@ -278,7 +279,7 @@ export class AdService {
   // ------------------------------------------------------------ 微信广告实例
 
   private initWeChatAds(): void {
-    for (const unit of ['revive', 'booster'] as RewardedUnitKey[]) {
+    for (const unit of Object.keys(WX_AD_UNITS.rewarded) as RewardedUnitKey[]) {
       if (this.unitConfigured(unit)) this.getRewardedAd(unit);
     }
     if (this.interstitialConfigured()) this.getInterstitialAd();

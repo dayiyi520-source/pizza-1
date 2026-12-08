@@ -1231,10 +1231,12 @@ const adStorage = {
   const saved = {
     revive: liveUnits.rewarded.revive,
     booster: liveUnits.rewarded.booster,
+    signinMakeup: liveUnits.rewarded.signinMakeup,
     interstitial: liveUnits.interstitial,
   };
   liveUnits.rewarded.revive = 'adunit-REPLACE-REVIVE';
   liveUnits.rewarded.booster = 'adunit-REPLACE-BOOSTER';
+  liveUnits.rewarded.signinMakeup = 'adunit-REPLACE-SIGNIN';
   liveUnits.interstitial = 'adunit-REPLACE-INTERSTITIAL';
   const harness = createWxHarness(profiles[0]);
   installWx(harness.api);
@@ -1244,6 +1246,7 @@ const adStorage = {
   check(result === 'unavailable', '占位 adUnitId 返回 unavailable（不发奖）', result);
   liveUnits.rewarded.revive = saved.revive;
   liveUnits.rewarded.booster = saved.booster;
+  liveUnits.rewarded.signinMakeup = saved.signinMakeup;
   liveUnits.interstitial = saved.interstitial;
 }
 
@@ -1260,6 +1263,7 @@ const adStorage = {
   };
   units.rewarded.revive = 'adunit-test-revive';
   units.rewarded.booster = 'adunit-test-booster';
+  units.rewarded.signinMakeup = 'adunit-test-signin';
   units.interstitial = 'adunit-test-interstitial';
 
   const harness = createWxHarness(profiles[0]);
