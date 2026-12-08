@@ -333,7 +333,7 @@ const STORAGE_PIZZA_SKIN_KEY = 'pizza_tower_skin_v1';
 const STORAGE_PIZZA_SKINS_KEY = 'pizza_tower_skins_v1';
 const STORAGE_PIZZA_TITLES_KEY = 'pizza_tower_titles_v1';
 
-export type LeaderboardTab = 'STAGE' | 'CLASSIC' | 'CHALLENGE' | 'WEEKLY';
+export type LeaderboardTab = 'STAGE' | 'CLASSIC' | 'CHALLENGE' | 'DAILY' | 'WEEKLY';
 
 const STORAGE_RECORDS_KEY = 'pizza_tower_records_v2';
 const STORAGE_CUSTOM_CFG_KEY = 'pizza_tower_custom_cfg_v1';
@@ -915,6 +915,9 @@ export class GameCore {
   public maxCombo = 0;
   public perfectCount = 0;
   public perfectStreak = 0;
+  /** 连击达到 8 后短暂提示“判定收紧中”。 */
+  public perfectWindowNoticeTimer = 0;
+  private perfectWindowNoticeShown = false;
   public comboDisplayTimer = 0;
   public readonly comboDisplayDuration = 2.8;
   public comboScaleTimer = 0;
@@ -997,6 +1000,8 @@ export class GameCore {
     adCounts: { shield: 0, honey: 0, glaze: 0, magnet: 0 },
   };
   public runBoosters: BoosterInventory = { shield: 0, honey: 0, glaze: 0, magnet: 0 };
+  /** 本局使用/广告领取过道具：进度照常，仅排行榜分数按 0 上报。 */
+  public runScoreTainted = false;
   public shieldBoostTimer = 0;
   public readonly shieldBoostDuration = 8.0;
   public honeyBoostDrops = 0;
@@ -1031,7 +1036,10 @@ export class GameCore {
   public cloudRankLoading: Partial<Record<LeaderboardTab, boolean>> = {};
   /** 四个分类共用的 60 秒云端榜单缓存；WEEKLY 额外按 weekKey 隔离。 */
   private cloudRankCache: Partial<
-    Record<LeaderboardTab, { fetchedAt: number; weekKey?: string; result: CloudRankResult }>
+    Record<
+      LeaderboardTab,
+      { fetchedAt: number; weekKey?: string; dailyKey?: string; result: CloudRankResult }
+    >
   > = {};
   /** 好友目标（来自分享卡片的 h / s）；无尽/趣味好友局都会在结算页显示。 */
   public challengeTarget: { height: number; score: number } | null = null;
@@ -1044,6 +1052,20 @@ export class GameCore {
   public dailyState = { date: '', claimed: false, streakDays: 1, lastCompletedDate: '' };
   /** 本局每日挑战固定信息：跨天结算仍按开局那天的目标判定，不被新一天主题覆盖。 */
   private dailyRun: { dateKey: string; targetHeight: number } | null = null;
+  /** 今日一码：云端下发的全服同参数种子。 */
+  public dailySeed: {
+    status: 'idle' | 'loading' | 'ok' | 'fallback';
+    date: string;
+    code: string;
+    expiry: number;
+    name: string;
+    desc: string;
+    message: string;
+  } = { status: 'idle', date: '', code: '', expiry: 0, name: '', desc: '', message: '' };
+  public dailySeedRun = false;
+  public dailySeedRank: number | null = null;
+  public dailySeedTotal = 0;
+  public dailySeedBest = 0;
   /** 今日怪物理局本地游玩记录（独立于 dailyState） */
   public labDaily: { date: string; plays: number } = { date: '', plays: 0 };
   public labDailyTipShown = false;
@@ -2666,6 +2688,7 @@ export class GameCore {
     const keepTarget = this.challengeTarget;
     const keepOpponent = this.challengeOpponentAlias;
     const keepOriginalTarget = this.challengeOriginalTarget;
+    const keepDailySeedRun = this.dailySeedRun;
     this.ensureDailyBoosterGift();
     if (this.isLabDailyRun) {
       this.ensureLabDailyDate();
@@ -2682,6 +2705,7 @@ export class GameCore {
     this.challengeTarget = keepTarget;
     this.challengeOpponentAlias = keepOpponent;
     this.challengeOriginalTarget = keepOriginalTarget;
+    this.dailySeedRun = keepDailySeedRun;
     if (this.runSeedKey) {
       this.resetSeededRng();
     } else {
@@ -2758,6 +2782,7 @@ export class GameCore {
     this.ensureLabDailyDate();
     this.ensureWeeklyStateWeek();
     this.ensureSigninDate();
+    void this.refreshDailySeed();
     this.state = 'EVENTS';
     this.trackEvent('events_open', {
       daily_claimed: this.dailyState.claimed ? 1 : 0,
@@ -3134,7 +3159,7 @@ export class GameCore {
   /** 当前模式对应的默认榜单页。 */
   public getDefaultLeaderboardTab(): LeaderboardTab {
     if (this.isWeeklyRun) return 'WEEKLY';
-    if (this.activeStage) return 'STAGE';
+    if (this.activeStage) return 'CLASSIC';
     if (this.activeChallengeCode === 'CLASSIC') return 'CLASSIC';
     return 'CHALLENGE';
   }
@@ -3233,10 +3258,78 @@ export class GameCore {
     };
   }
 
+  /** 拉今日全服种子；旧云函数返回错误时保留 fallback，让 UI 回退原每日订单。 */
+  public async refreshDailySeed(): Promise<void> {
+    const today = this.todayKey();
+    if (this.dailySeed.status === 'ok' && this.dailySeed.date === today) {
+      void this.refreshDailySeedRank();
+      return;
+    }
+    if (this.dailySeed.status === 'loading') return;
+    this.dailySeed = { ...this.dailySeed, status: 'loading', message: '' };
+    const res = await this.platform.cloudDailyChallengeSeed();
+    if (res.ok && res.code && res.date === today) {
+      this.dailySeed = {
+        status: 'ok',
+        date: res.date,
+        code: res.code,
+        expiry: res.expiry || 0,
+        name: res.name || '',
+        desc: res.desc || '',
+        message: '',
+      };
+      void this.refreshDailySeedRank();
+      return;
+    }
+    this.dailySeed = {
+      status: 'fallback',
+      date: today,
+      code: '',
+      expiry: 0,
+      name: '',
+      desc: '',
+      message: res.message || '旧版云端暂无今日一码，已回退每日订单',
+    };
+  }
+
+  /** 拉今日一码的 CHALLENGE 分组名次；不污染原有四榜缓存。 */
+  public async refreshDailySeedRank(): Promise<void> {
+    if (this.dailySeed.status !== 'ok' || !this.dailySeed.date) return;
+    const res = await this.platform.cloudGetTop('CHALLENGE', 20, undefined, this.dailySeed.date);
+    if (res.status === 'ok') {
+      this.dailySeedRank = res.myRank;
+      this.dailySeedTotal = res.total;
+      this.dailySeedBest = res.myBest;
+    }
+  }
+
+  public startDailySeedChallenge(): void {
+    if (this.dailySeed.status !== 'ok' || !this.dailySeed.code) {
+      this.startDailyChallenge();
+      return;
+    }
+    const config = this.decodeChallengeCode(this.dailySeed.code);
+    if (!config) {
+      this.showToast('今日一码解析失败，已回退每日订单');
+      this.startDailyChallenge();
+      return;
+    }
+    const seed = this.dailySeed;
+    this.startChallengeGame(config, `今日一码 · ${seed.date}`, seed.code, false);
+    this.dailySeedRun = true;
+    this.dailySeedRank = null;
+    this.trackEvent('daily_challenge_start', {
+      date: seed.date,
+      code: seed.code,
+      mode: 'challenge',
+    });
+  }
+
   public openDailyChallenge(): void {
     this.ensureDailyStateDate();
     this.previousState = this.state;
     this.state = 'DAILY_CHALLENGE';
+    void this.refreshDailySeed();
   }
 
   public closeDailyChallenge(): void {
@@ -3565,9 +3658,9 @@ export class GameCore {
     this.platform.playSound('click');
   }
 
-  /** 本局每种道具可看一次广告 +1；只在非闯关局内生效。 */
+  /** 本局每种道具可看一次广告 +1；闯关同样可用，但会标记本局排行榜污染。 */
   public async watchAdForRunBooster(type: BoosterType): Promise<boolean> {
-    if (this.activeStage || this.state !== 'PLAYING' || this.isAdBusy) return false;
+    if (this.state !== 'PLAYING' || this.isAdBusy) return false;
     if (this.runBoosters[type] >= 2) {
       this.showToast('本局该道具已带满 2 个');
       return false;
@@ -3593,8 +3686,12 @@ export class GameCore {
     }
     this.runBoosters[type] = Math.min(2, this.runBoosters[type] + 1);
     this.runBoosterAdClaims[type] = 1;
+    this.runScoreTainted = true;
     this.platform.playSound('victory');
-    this.showToast(`本局补给：${type === 'shield' ? '稳塔护盾' : type === 'honey' ? '双倍蜂蜜' : type === 'glaze' ? '糖霜环' : '精准磁吸'} ×1`, 2.2);
+    this.showToast(
+      `本局补给：${type === 'shield' ? '稳塔护盾' : type === 'honey' ? '双倍蜂蜜' : type === 'glaze' ? '糖霜环' : '精准磁吸'} ×1 · 本局分数不计入排行榜`,
+      2.8,
+    );
     return true;
   }
 
@@ -3619,8 +3716,8 @@ export class GameCore {
   }
 
   public useRunBooster(type: BoosterType): void {
-    // 仅在无尽关卡内有效；主厨闯关禁用道具；局内不弹广告，只可使用开局带入的道具
-    if (this.activeStage || this.state !== 'PLAYING' || this.isCollapsing || this.isAdBusy) return;
+    // 闯关与无尽都可使用；使用后本局分数不计入排行榜，但星级/进度照常。
+    if (this.state !== 'PLAYING' || this.isCollapsing || this.isAdBusy) return;
     if (this.runBoosters[type] <= 0) {
       if (this.runBoosterAdClaims[type] < 1) {
         void this.watchAdForRunBooster(type);
@@ -3632,6 +3729,7 @@ export class GameCore {
     }
 
     this.runBoosters[type] -= 1;
+    this.runScoreTainted = true;
     if (this.boosters[type] > 0) {
       this.boosters[type] -= 1;
       this.saveBoosters();
@@ -3654,28 +3752,33 @@ export class GameCore {
       this.platform.playSound('anchor');
       this.spawnRing(cx, topY, 128, '#67E8F9', 4.5);
       this.spawnBurst(cx, topY, '#67E8F9', 16, 'star');
-      this.showToast('道具稳塔护盾已激活（8秒防倾倒）', 2.2);
+      this.showToast('道具稳塔护盾已激活（8秒防倾倒） · 本局分数不计入排行榜', 2.8);
     } else if (type === 'honey') {
       this.honeyBoostDrops += 5;
       this.platform.playSound('special');
       this.spawnRing(cx, topY, 110, '#FDE047', 4.0);
       this.spawnBurst(cx, topY, '#FDE047', 16, 'star');
-      this.showToast(`道具双倍蜂蜜激活！接下来 ${this.honeyBoostDrops} 次得分 ×2`, 2.4);
+      this.showToast(`道具双倍蜂蜜激活！接下来 ${this.honeyBoostDrops} 次得分 ×2 · 本局分数不计入排行榜`, 2.8);
     } else if (type === 'glaze') {
       // 糖霜环道具：独立于自然糖霜环，接下来连续出现 3 次（含当前立即召唤的第 1 次）
       this.glazeBoostRemaining += 3;
       this.glazeBoostRemaining = Math.max(0, this.glazeBoostRemaining - 1);
       this.spawnBoosterGlazeRing(4.6);
       this.platform.playSound('glaze');
-      this.showToast('道具金色糖霜环已激活！接下来连续出现 3 次', 2.3);
+      this.showToast('道具金色糖霜环已激活！接下来连续出现 3 次 · 本局分数不计入排行榜', 2.8);
     } else if (type === 'magnet') {
       this.magnetDropsRemaining += 3;
       this.magnetPerfectPending = true;
       this.platform.playSound('special');
       this.spawnRing(cx, topY, 108, '#C084FC', 4.0);
       this.spawnBurst(cx, topY, '#E9D5FF', 14, 'star');
-      this.showToast(`精准磁吸已激活（${this.magnetDropsRemaining} 次吸附居中，首投必 Perfect）`, 2.2);
+      this.showToast(`精准磁吸已激活（${this.magnetDropsRemaining} 次吸附居中，首投必 Perfect） · 本局分数不计入排行榜`, 2.8);
     }
+    this.trackEvent('booster_use', {
+      stage_id: this.activeStage?.id ?? 0,
+      type,
+      tainted: this.runScoreTainted ? 1 : 0,
+    });
   }
 
   /** 复活生效的物理与状态内核：看广告 / 分享两条路径共用。 */
@@ -3797,6 +3900,8 @@ export class GameCore {
     this.combo = 0;
     this.maxCombo = 0;
     this.perfectStreak = 0;
+    this.perfectWindowNoticeTimer = 0;
+    this.perfectWindowNoticeShown = false;
     this.comboDisplayTimer = 0;
     this.comboScaleTimer = 0;
     this.comboHitRating = 'nice';
@@ -3811,16 +3916,15 @@ export class GameCore {
     this.magnetDropsRemaining = 0;
     this.magnetPerfectPending = false;
     this.runBoosterAdClaims = { shield: 0, honey: 0, glaze: 0, magnet: 0 };
+    this.runScoreTainted = false;
     this.preRunLoadoutOpen = false;
-    // 非闯关模式允许带入道具作为消耗口；每样最多 2 个，不因“同码公平”禁用。
-    this.runBoosters = this.activeStage
-      ? { shield: 0, honey: 0, glaze: 0, magnet: 0 }
-      : {
-          shield: Math.min(2, this.boosters.shield),
-          honey: Math.min(2, this.boosters.honey),
-          glaze: Math.min(2, this.boosters.glaze),
-          magnet: Math.min(2, this.boosters.magnet),
-        };
+    // 闯关与无尽都允许带入道具作为消耗口；每样最多 2 个。
+    this.runBoosters = {
+      shield: Math.min(2, this.boosters.shield),
+      honey: Math.min(2, this.boosters.honey),
+      glaze: Math.min(2, this.boosters.glaze),
+      magnet: Math.min(2, this.boosters.magnet),
+    };
     this.revivedThisRun = false;
     this.stabilizeTimer = 0;
     this.lastClearedStars = 0;
@@ -3911,6 +4015,12 @@ export class GameCore {
     };
 
     this.totalDrops += 1;
+    this.trackEvent('drop', {
+      height: this.stack.length,
+      perfect_window: Number(this.getPerfectWindow(this.stack.length).toFixed(2)),
+      mode: this.getCurrentAnalyticsMode(),
+      stage_id: this.activeStage?.id ?? 0,
+    });
     this.platform.playSound('drop');
   }
 
@@ -3948,6 +4058,9 @@ export class GameCore {
     }
     if (this.comboScaleTimer > 0) {
       this.comboScaleTimer = Math.max(0, this.comboScaleTimer - dt);
+    }
+    if (this.perfectWindowNoticeTimer > 0) {
+      this.perfectWindowNoticeTimer = Math.max(0, this.perfectWindowNoticeTimer - dt);
     }
     if (this.comboDisplayTimer > 0) {
       this.comboDisplayTimer = Math.max(0, this.comboDisplayTimer - dt);
@@ -4497,6 +4610,21 @@ export class GameCore {
     }
   }
 
+  /**
+   * 随堆叠高度收紧的 Perfect 判定窗口。
+   * 前 10 层按每 5 层 ×0.92 收紧；10 层后平滑加速，25 层收敛到 4.25 下限。
+   */
+  public getPerfectWindow(height: number): number {
+    const base = 8.5;
+    const floor = base * 0.5;
+    const h = Math.max(0, height);
+    const decayed = base * Math.pow(0.92, Math.floor(h / 5));
+    if (h <= 10) return decayed;
+    const late = Math.min(1, (h - 10) / 15);
+    const eased = late * late * (3 - 2 * late);
+    return Math.max(floor, decayed + (floor - decayed) * eased);
+  }
+
   /** 当前落点可接住半径：预判与真实落地共用同一套公式，避免提前慢动作误判。 */
   private getCatchRadius(topIndex: number, flavor: PizzaFlavorMeta): number {
     const baseCatchRadius = topIndex === 0 ? 64 : 52;
@@ -4520,8 +4648,10 @@ export class GameCore {
     }
 
     const effectiveFriction = this.getEffectiveFriction();
-    const isPerfect = absDelta <= 8.5 || this.magnetPerfectPending;
-    const isGreat = !isPerfect && absDelta <= 21;
+    const perfectWindow = this.getPerfectWindow(this.stack.length);
+    const tighten = perfectWindow / 8.5;
+    const isPerfect = absDelta <= perfectWindow || this.magnetPerfectPending;
+    const isGreat = !isPerfect && absDelta <= 21 * tighten;
 
     const stickyMod = flavor.specialEffect === 'sticky_cheese' ? 0.45 : 1.0;
     const slipFactor = isPerfect ? 0 : (1.5 - effectiveFriction) * 0.14 * stickyMod;
@@ -4661,6 +4791,10 @@ export class GameCore {
       this.perfectCount += 1;
       this.streakNoticeTimer = 2.4;
       this.honeyRushActive = this.perfectStreak >= 3;
+      if (this.combo >= 8 && !this.perfectWindowNoticeShown) {
+        this.perfectWindowNoticeShown = true;
+        this.perfectWindowNoticeTimer = 1.6;
+      }
       const naturalMult = this.honeyRushActive ? 2 : 1;
       basePoints = 100 * naturalMult * boosterMult;
 
@@ -5320,7 +5454,7 @@ export class GameCore {
     this.submitCloudScore();
   }
 
-  public getCurrentCloudCategory(): LeaderboardTab | null {
+  public getCurrentCloudCategory(): Exclude<LeaderboardTab, 'DAILY'> | null {
     if (this.isLabDailyRun || this.activeModeName.startsWith('今日订单')) return null;
     if (this.isWeeklyRun) return 'WEEKLY';
     if (this.activeStage) return 'STAGE';
@@ -5349,13 +5483,15 @@ export class GameCore {
     if (!category) return;
     const progress = this.getStageProgressSummary();
     const weekKey = category === 'WEEKLY' ? this.weeklyRunKey || this.getWeekKey() : undefined;
+    const dailyKey = category === 'CHALLENGE' && this.dailySeedRun ? this.dailySeed.date : undefined;
     void this.platform
       .cloudSubmitScore({
         category,
         weekKey,
+        dailyKey,
         modeName: this.normalizeModeName(this.activeModeName, this.activeChallengeCode),
         alias: this.playerAlias,
-        score: this.score,
+        score: this.runScoreTainted ? 0 : this.score,
         height: this.stack.length,
         maxCombo: this.maxCombo,
         accuracyPct: this.getAccuracyPct(),
@@ -5364,10 +5500,26 @@ export class GameCore {
       })
       .then((res) => {
         if (res.ok) {
+          if (dailyKey) {
+            this.dailySeedRank = typeof res.rank === 'number' ? res.rank : this.dailySeedRank;
+            this.trackEvent('daily_challenge_result', {
+              date: dailyKey,
+              rank: typeof res.rank === 'number' ? res.rank : 0,
+              score: this.score,
+              height: this.stack.length,
+              mode: 'challenge',
+            });
+            void this.refreshDailySeedRank();
+          }
           // 成绩变化后清掉对应分类缓存，确保下一次开榜看到新成绩
           delete this.cloudRankCache[category];
-          if (this.state === 'LEADERBOARD' && this.leaderboardTab === category) {
-            void this.refreshCloudRank(category, true);
+          if (dailyKey) delete this.cloudRankCache.DAILY;
+          if (
+            this.state === 'LEADERBOARD' &&
+            (this.leaderboardTab === category ||
+              (dailyKey && this.leaderboardTab === 'DAILY'))
+          ) {
+            void this.refreshCloudRank(dailyKey && this.leaderboardTab === 'DAILY' ? 'DAILY' : category, true);
           }
         }
       });
@@ -5383,6 +5535,11 @@ export class GameCore {
       this.ensureWeeklyStateWeek();
       weekKey = this.getWeekKey();
     }
+    if (category === 'DAILY' && this.dailySeed.status !== 'ok') {
+      await this.refreshDailySeed();
+    }
+    const cloudCategory = category === 'DAILY' ? 'CHALLENGE' : category;
+    const dailyKey = category === 'DAILY' ? this.dailySeed.date : undefined;
 
     const cached = this.cloudRankCache[category];
     if (
@@ -5390,7 +5547,8 @@ export class GameCore {
       cached &&
       cached.result.status === 'ok' &&
       this.platform.now() - cached.fetchedAt < CLOUD_RANK_CACHE_TTL_MS &&
-      (category !== 'WEEKLY' || cached.weekKey === weekKey)
+      (category !== 'WEEKLY' || cached.weekKey === weekKey) &&
+      (category !== 'DAILY' || cached.dailyKey === dailyKey)
     ) {
       this.cloudRanks[category] = cached.result;
       return;
@@ -5399,19 +5557,20 @@ export class GameCore {
     if (this.cloudRankLoading[category]) return;
     this.cloudRankLoading[category] = true;
     try {
-      const res = await this.platform.cloudGetTop(category, 20, weekKey);
+      const res = await this.platform.cloudGetTop(cloudCategory, 20, weekKey, dailyKey);
       this.cloudRanks[category] = res;
       if (res.status === 'ok') {
         this.cloudRankCache[category] = {
           fetchedAt: this.platform.now(),
           weekKey,
+          dailyKey,
           result: res,
         };
       }
     } catch {
       const errorResult: CloudRankResult = {
         status: 'error',
-        category,
+        category: cloudCategory,
         entries: [],
         myRank: null,
         myBest: 0,

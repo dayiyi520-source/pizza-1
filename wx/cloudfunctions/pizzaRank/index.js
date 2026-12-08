@@ -19,6 +19,7 @@
 const crypto = require('crypto');
 const cloud = require('wx-server-sdk');
 const OFFICIAL_RECIPES = require('./official-recipes.json');
+const { getChinaDateKey, getChinaDayEnd, getDailySeedRecipe } = require('./dailySeed');
 
 cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV });
 const db = cloud.database();
@@ -35,6 +36,7 @@ const MAX_LAB_COUNT = 10000000;
 const PLAY_RATE_LIMIT_MS = 5 * 1000;
 const ALLOWED_CATEGORIES = new Set(['STAGE', 'CLASSIC', 'CHALLENGE', 'WEEKLY']);
 const WEEK_KEY_REGEX = /^\d{4}-W\d{2}$/;
+const DAILY_KEY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 const CHINA_TZ_OFFSET_MS = 8 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const LAB_PUBLISH_DAILY_LIMIT = 5;
@@ -74,8 +76,12 @@ function ensureLabCollection() {
  * - WEEKLY 必须带 weekKey，避免跨周覆盖上周成绩。
  * 用 md5 压到 32 位，避免自定义 _id 过长（openid 本身约 28 字符）。
  */
-function deterministicDocId(openid, category, weekKey) {
-  const raw = category === 'WEEKLY' ? `${openid}_WEEKLY_${weekKey}` : `${openid}_${category}`;
+function deterministicDocId(openid, category, weekKey, dailyKey) {
+  const raw = category === 'WEEKLY'
+    ? `${openid}_WEEKLY_${weekKey}`
+    : category === 'CHALLENGE' && dailyKey
+      ? `${openid}_CHALLENGE_DAILY_${dailyKey}`
+      : `${openid}_${category}`;
   return crypto.createHash('md5').update(raw).digest('hex');
 }
 
@@ -91,6 +97,11 @@ function clampInt(value, min, max) {
 function cleanWeekKey(value) {
   const s = String(value || '').trim();
   return WEEK_KEY_REGEX.test(s) ? s : '';
+}
+
+function cleanDailyKey(value) {
+  const s = String(value || '').trim();
+  return DAILY_KEY_REGEX.test(s) ? s : '';
 }
 
 /**
@@ -125,7 +136,7 @@ function chinaDayStart(ms) {
 }
 
 /** 闯关榜按 关卡→星数→分数 复合排名；其他榜按分数（WEEKLY 仅限指定 weekKey）。 */
-async function computeRank(col, category, doc, weekKey) {
+async function computeRank(col, category, doc, weekKey, dailyKey) {
   if (category === 'STAGE') {
     const maxStage = clampInt(doc && doc.maxStage, 0, MAX_STAGE);
     const totalStars = clampInt(doc && doc.totalStars, 0, MAX_STARS);
@@ -138,7 +149,13 @@ async function computeRank(col, category, doc, weekKey) {
     return (betterStage.total || 0) + (betterStars.total || 0) + (betterScore.total || 0) + 1;
   }
   const score = clampInt(doc && doc.score, 0, MAX_SCORE);
-  const filter = category === 'WEEKLY' ? { category, weekKey, score: _.gt(score) } : { category, score: _.gt(score) };
+  const filter = category === 'WEEKLY'
+    ? { category, weekKey, score: _.gt(score) }
+    : dailyKey
+      ? { category, dailyKey, score: _.gt(score) }
+      : category === 'CHALLENGE'
+        ? { category, dailyKey: _.exists(false), score: _.gt(score) }
+        : { category, score: _.gt(score) };
   const better = await col.where(filter).count();
   return (better.total || 0) + 1;
 }
@@ -276,6 +293,21 @@ exports.main = async (event = {}) => {
     if (!openid) return { error: '无法识别玩家身份' };
 
     const action = String(event.action || '');
+
+    if (action === 'dailyChallengeSeed') {
+      const now = Date.now();
+      const date = getChinaDateKey(now);
+      const recipe = getDailySeedRecipe(date, OFFICIAL_RECIPES);
+      if (!recipe || !recipe.code) return { error: '今日种子码不可用' };
+      return {
+        ok: true,
+        code: recipe.code,
+        date,
+        expiry: getChinaDayEnd(now),
+        name: recipe.name || '',
+        desc: recipe.desc || '',
+      };
+    }
 
     if (action === 'labSeedOfficial') {
       if (String(event.seedKey || '') !== OFFICIAL_SEED_KEY) return { error: '无权操作' };
@@ -474,6 +506,7 @@ exports.main = async (event = {}) => {
 
     if (action === 'submit') {
       const weekKey = category === 'WEEKLY' ? cleanWeekKey(event.weekKey) : '';
+      const dailyKey = category === 'CHALLENGE' ? cleanDailyKey(event.dailyKey) : '';
       if (category === 'WEEKLY' && !weekKey) {
         return { error: '周期无效' };
       }
@@ -497,8 +530,10 @@ exports.main = async (event = {}) => {
       // 身份统一存在自定义字段 openid 上。WEEKLY 按 (openid, category, weekKey) 隔离。
       const existingQuery =
         category === 'WEEKLY' ? { openid, category, weekKey } : { openid, category };
-      const existing = await col.where(existingQuery).limit(1).get();
-      const old = existing.data && existing.data[0];
+      const existing = await col.where(existingQuery).limit(100).get();
+      const old = (existing.data || []).find((item) =>
+        dailyKey ? item.dailyKey === dailyKey : !item.dailyKey,
+      );
 
       // 闯关进度只增不减；分数只保留个人最高
       const oldMaxStage = clampInt(old && old.maxStage, 0, MAX_STAGE);
@@ -523,8 +558,9 @@ exports.main = async (event = {}) => {
             score: nextScore,
           },
           weekKey,
+          dailyKey,
         );
-        return { ok: true, category, weekKey: weekKey || undefined, rank, message: '个人最好成绩未变化' };
+        return { ok: true, category, weekKey: weekKey || undefined, dailyKey: dailyKey || undefined, rank, message: '个人最好成绩未变化' };
       }
 
       const doc = {
@@ -543,9 +579,12 @@ exports.main = async (event = {}) => {
       if (category === 'WEEKLY') {
         doc.weekKey = weekKey;
       }
+      if (dailyKey) {
+        doc.dailyKey = dailyKey;
+      }
 
       // 幂等写入：确定性 _id + set（不存在则插入，存在则整体覆盖），不受并发影响
-      const docId = deterministicDocId(openid, category, weekKey);
+      const docId = deterministicDocId(openid, category, weekKey, dailyKey);
       try {
         await col.doc(docId).set({
           data: { ...doc, createdAt: old ? Number(old.createdAt) || Date.now() : Date.now() },
@@ -559,12 +598,13 @@ exports.main = async (event = {}) => {
           await col.add({ data: { ...doc, createdAt: Date.now() } });
         }
       }
-      const rank = await computeRank(col, category, doc, weekKey);
-      return { ok: true, category, weekKey: weekKey || undefined, rank };
+      const rank = await computeRank(col, category, doc, weekKey, dailyKey);
+      return { ok: true, category, weekKey: weekKey || undefined, dailyKey: dailyKey || undefined, rank };
     }
 
     if (action === 'top') {
       const weekKey = category === 'WEEKLY' ? cleanWeekKey(event.weekKey) : '';
+      const dailyKey = category === 'CHALLENGE' ? cleanDailyKey(event.dailyKey) : '';
       if (category === 'WEEKLY' && !weekKey) {
         return { error: '周期无效' };
       }
@@ -573,9 +613,18 @@ exports.main = async (event = {}) => {
       }
 
       const limit = clampInt(event.limit == null ? 20 : event.limit, 1, 50);
-      const listFilter = category === 'WEEKLY' ? { category, weekKey } : { category };
-      const mineFilter =
-        category === 'WEEKLY' ? { openid, category, weekKey } : { openid, category };
+      const listFilter = category === 'WEEKLY'
+        ? { category, weekKey }
+        : dailyKey
+          ? { category, dailyKey }
+          : category === 'CHALLENGE'
+            ? { category, dailyKey: _.exists(false) }
+            : { category };
+      const mineFilter = category === 'WEEKLY'
+        ? { openid, category, weekKey }
+        : dailyKey
+          ? { openid, category, dailyKey }
+          : { openid, category };
 
       const base = col.where(listFilter);
       const ranked =
@@ -601,8 +650,10 @@ exports.main = async (event = {}) => {
         timestamp: Number(item.updatedAt) || undefined,
       }));
 
-      const mineRes = await col.where(mineFilter).limit(1).get();
-      const mine = mineRes.data && mineRes.data[0];
+      const mineRes = await col.where(mineFilter).limit(100).get();
+      const mine = (mineRes.data || []).find((item) =>
+        dailyKey ? item.dailyKey === dailyKey : !item.dailyKey,
+      );
       const myBest = mine ? clampInt(mine.score, 0, MAX_SCORE) : 0;
       const myBestStage = mine ? clampInt(mine.maxStage, 0, MAX_STAGE) : 0;
       const myBestStars = mine ? clampInt(mine.totalStars, 0, MAX_STARS) : 0;
@@ -616,12 +667,14 @@ exports.main = async (event = {}) => {
               score: myBest,
             },
             weekKey,
+            dailyKey,
           )
         : null;
       const totalCount = await col.where(listFilter).count();
       return {
         category,
         weekKey: weekKey || undefined,
+        dailyKey: dailyKey || undefined,
         entries,
         myRank,
         myBest,

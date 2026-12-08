@@ -27,6 +27,7 @@ import { GameRenderer } from '../src/engine/GameRenderer';
 import { ResourceManager } from '../src/engine/ResourceManager';
 import { AdService } from '../src/platform/AdService';
 import { AD_RULES, WX_AD_UNITS, WX_CLOUD_ENV } from '../src/platform/wxConfig';
+import { getDailySeedIndex } from '../src/engine/dailySeed';
 
 let failures = 0;
 function check(cond: boolean, label: string, detail = ''): void {
@@ -669,10 +670,11 @@ for (const p of profiles) {
   hubRenderer.render();
   tapHub(187.5, 339); // 每日订单卡 CTA
   check(
-    hubCore.state === 'PLAYING' && hubCore.activeModeName.startsWith('今日订单'),
-    '活动中心「开始今日订单」直接开局',
+    hubCore.state === 'DAILY_CHALLENGE',
+    '活动中心「查看今日一码」打开今日一码面板',
     `${hubCore.state}/${hubCore.activeModeName}`,
   );
+  hubCore.closeDailyChallenge();
   hubCore.returnToTitle();
   hubCore.openEvents();
   hubCore.closeEvents();
@@ -769,7 +771,7 @@ console.log('\n[1b] 返回主页清理残留');
 
   core.startStage(CAMPAIGN_STAGES[0]);
   core.openLeaderboard();
-  check(core.leaderboardTab === 'STAGE', '闯关模式打开风云榜默认选中「闯关」', core.leaderboardTab);
+  check(core.leaderboardTab === 'CLASSIC', '移除闯关分组后默认回到「经典」', core.leaderboardTab);
 
   core.openLeaderboard('CHALLENGE');
   check(core.leaderboardTab === 'CHALLENGE', '显式指定榜单页时保持指定值', core.leaderboardTab);
@@ -1696,6 +1698,93 @@ console.log('\n[6] 趣味工坊：热门挑战码榜单');
   check(economyCore.shieldBoostDuration === 8, '护盾持续 8 秒');
   economyCore.useRunBooster('magnet');
   check(economyCore.magnetPerfectPending === true, '磁吸激活后首投标记为必 Perfect');
+
+  // Perfect 窗口随层数收紧；前 10 层不低于 7.0，25 层收敛到 4.25
+  const windowCore = new GameCore(adapter);
+  const w1 = windowCore.getPerfectWindow(1);
+  const w10 = windowCore.getPerfectWindow(10);
+  const w25 = windowCore.getPerfectWindow(25);
+  check(
+    Math.abs(w1 - 8.5) < 0.01 && w10 >= 7.0 && Math.abs(w25 - 4.25) < 0.01,
+    'Perfect 窗口 1/10/25 层为 8.5 / 7.2 / 4.25',
+    `${w1.toFixed(2)}/${w10.toFixed(2)}/${w25.toFixed(2)}`,
+  );
+  harness.analytics.length = 0;
+  windowCore.startClassicGame();
+  windowCore.confirmPreRunLoadout();
+  windowCore.triggerDrop();
+  const dropEvent = harness.analytics.find((e) => e.event === 'drop');
+  check(
+    Boolean(dropEvent) &&
+      typeof dropEvent?.data.perfect_window === 'number' &&
+      dropEvent.data.perfect_window === 8.5,
+    'drop 埋点携带 perfect_window',
+    JSON.stringify(dropEvent?.data),
+  );
+
+  const seedIdxA = getDailySeedIndex('2026-12-08', 41);
+  const seedIdxB = getDailySeedIndex('2026-12-08', 41);
+  const seedIdxNext = getDailySeedIndex('2026-12-09', 41);
+  check(
+    seedIdxA === seedIdxB && seedIdxA !== seedIdxNext,
+    '每日种子码同一天确定、跨日切换',
+    `${seedIdxA}/${seedIdxB}/${seedIdxNext}`,
+  );
+
+  // 闯关道具：可用、污染标记只影响云端分数，星级/进度照常
+  const cloudPayloads: Array<Record<string, unknown>> = [];
+  const originalSubmit = adapter.cloudSubmitScore.bind(adapter);
+  const originalEnabled = adapter.cloudLeaderboardEnabled.bind(adapter);
+  (adapter as unknown as { cloudSubmitScore: (p: Record<string, unknown>) => Promise<unknown> }).cloudSubmitScore = async (payload: Record<string, unknown>) => {
+    cloudPayloads.push(payload);
+    return { ok: true, rank: 1 };
+  };
+  (adapter as unknown as { cloudLeaderboardEnabled: () => boolean }).cloudLeaderboardEnabled = () => true;
+  const taintedStage = new GameCore(adapter);
+  taintedStage.stageProgress[1].stars = 3;
+  taintedStage.startStage(CAMPAIGN_STAGES[0]);
+  check(taintedStage.runBoosters.shield === 1, '闯关局开局按库存供给道具');
+  taintedStage.score = 1234;
+  taintedStage.useRunBooster('shield');
+  check(
+    taintedStage.runScoreTainted === true && taintedStage.shieldBoostTimer > 0,
+    '闯关局可使用护盾并标记污染',
+  );
+  (taintedStage as unknown as { submitCloudScore(): void }).submitCloudScore();
+  await Promise.resolve();
+  const taintedPayload = cloudPayloads[cloudPayloads.length - 1];
+  check(
+    taintedPayload?.score === 0 && taintedPayload?.maxStage === 1 && taintedPayload?.totalStars === 3,
+    '污染局云端 score=0，maxStage/totalStars 正常',
+    JSON.stringify(taintedPayload),
+  );
+  check(taintedStage.score === 1234, '污染局本地仍显示真实分');
+
+  const allBoosterStage = new GameCore(adapter);
+  allBoosterStage.boosters = { shield: 1, honey: 1, glaze: 1, magnet: 1 };
+  allBoosterStage.startStage(CAMPAIGN_STAGES[0]);
+  (['shield', 'honey', 'glaze', 'magnet'] as const).forEach((type) => {
+    allBoosterStage.useRunBooster(type);
+  });
+  check(
+    allBoosterStage.shieldBoostTimer > 0 &&
+      allBoosterStage.honeyBoostDrops > 0 &&
+      allBoosterStage.glazeBoostRemaining > 0 &&
+      allBoosterStage.magnetDropsRemaining > 0,
+    '闯关局四种道具均可触发',
+    JSON.stringify({ shield: allBoosterStage.shieldBoostTimer, honey: allBoosterStage.honeyBoostDrops, glaze: allBoosterStage.glazeBoostRemaining, magnet: allBoosterStage.magnetDropsRemaining, stock: allBoosterStage.runBoosters }),
+  );
+
+  const cleanStage = new GameCore(adapter);
+  cleanStage.startStage(CAMPAIGN_STAGES[0]);
+  cleanStage.score = 567;
+  (cleanStage as unknown as { submitCloudScore(): void }).submitCloudScore();
+  await Promise.resolve();
+  const cleanPayload = cloudPayloads[cloudPayloads.length - 1];
+  check(cleanPayload?.score === 567, '未用道具的闯关局行为不变');
+  (adapter as unknown as { cloudSubmitScore: typeof originalSubmit }).cloudSubmitScore = originalSubmit;
+  (adapter as unknown as { cloudLeaderboardEnabled: typeof originalEnabled }).cloudLeaderboardEnabled = originalEnabled;
+
 
   const makeupCore = new GameCore(adapter);
   makeupCore.signinState.lastCheckDate = '2000-01-01';

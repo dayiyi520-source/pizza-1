@@ -34,6 +34,8 @@ export interface CloudRankResult {
   status: CloudRankStatus;
   category: CloudRankCategory;
   weekKey?: string;
+  /** CHALLENGE 榜的每日分组键（YYYY-MM-DD）。 */
+  dailyKey?: string;
   entries: CloudRankEntry[];
   /** 我的名次（1 起）；未上榜为 null */
   myRank: number | null;
@@ -50,6 +52,8 @@ export interface CloudRankResult {
 export interface CloudScorePayload {
   category: CloudRankCategory;
   weekKey?: string;
+  /** 仅 CHALLENGE 榜的每日一码局使用。 */
+  dailyKey?: string;
   modeName?: string;
   alias: string;
   score: number;
@@ -59,6 +63,16 @@ export interface CloudScorePayload {
   /** 仅闯关榜使用：最高通关关卡 / 总星数 */
   maxStage?: number;
   totalStars?: number;
+}
+
+export interface DailyChallengeSeedResult {
+  ok: boolean;
+  code?: string;
+  date?: string;
+  expiry?: number;
+  name?: string;
+  desc?: string;
+  message?: string;
 }
 
 export interface CloudSubmitResult {
@@ -203,13 +217,40 @@ export class CloudLeaderboard {
     };
   }
 
+  /** 拉取今日全服官方种子码；旧云函数没有该 action 时返回 ok:false，客户端回退每日订单。 */
+  public async fetchDailyChallengeSeed(): Promise<DailyChallengeSeedResult> {
+    if (!this.ensureInit()) {
+      return { ok: false, message: this.isConfigured() ? '云服务不可用' : '云端未开通' };
+    }
+    try {
+      const res = await this.call<{ code?: string; date?: string; expiry?: number; name?: string; desc?: string }>({
+        action: 'dailyChallengeSeed',
+      });
+      if (!res.ok || !res.data || !/^PZ-[0-9A-Z]{6,9}$/.test(String(res.data.code || ''))) {
+        return { ok: false, message: res.message || '今日种子码不可用' };
+      }
+      return {
+        ok: true,
+        code: String(res.data.code),
+        date: String(res.data.date || ''),
+        expiry: Number(res.data.expiry) || 0,
+        name: String(res.data.name || ''),
+        desc: String(res.data.desc || ''),
+      };
+    } catch {
+      return { ok: false, message: '今日种子码加载失败' };
+    }
+  }
+
   /** 拉取指定分类的 Top N 与我的排名。 */
   public async fetchTop(
     category: CloudRankCategory = 'CLASSIC',
     limit = CLOUD_RANK_TOP,
     weekKey?: string,
+    dailyKey?: string,
   ): Promise<CloudRankResult> {
     const cleanWeek = category === 'WEEKLY' ? sanitizeWeekKey(weekKey) : '';
+    const cleanDaily = category === 'CHALLENGE' ? sanitizeDailyKey(dailyKey) : '';
     if (category === 'WEEKLY' && !cleanWeek) {
       return {
         status: 'error',
@@ -232,6 +273,7 @@ export class CloudLeaderboard {
               : '云端榜未开通，当前展示本地记录',
         ),
         weekKey: cleanWeek || undefined,
+        dailyKey: cleanDaily || undefined,
       };
     }
     const req: Record<string, unknown> = {
@@ -242,6 +284,9 @@ export class CloudLeaderboard {
     if (category === 'WEEKLY') {
       req.weekKey = cleanWeek;
     }
+    if (cleanDaily) {
+      req.dailyKey = cleanDaily;
+    }
     const res = await this.call<{
       entries?: unknown[];
       myRank?: number | null;
@@ -250,12 +295,14 @@ export class CloudLeaderboard {
       myBestStage?: number;
       myBestStars?: number;
       weekKey?: string;
+      dailyKey?: string;
     }>(req);
     if (!res.ok || !res.data) {
       return {
         status: 'error',
         category,
         weekKey: cleanWeek || undefined,
+        dailyKey: cleanDaily || undefined,
         entries: [],
         myRank: null,
         myBest: 0,
@@ -270,6 +317,7 @@ export class CloudLeaderboard {
       status: 'ok',
       category,
       weekKey: cleanWeek || undefined,
+      dailyKey: cleanDaily || undefined,
       entries,
       myRank: typeof res.data.myRank === 'number' ? res.data.myRank : null,
       myBest: typeof res.data.myBest === 'number' ? res.data.myBest : 0,
@@ -590,6 +638,11 @@ function sanitizeModeName(value: unknown): string {
 function sanitizeChallengeCode(value: unknown): string {
   const upper = String(value ?? '').trim().toUpperCase();
   return /^PZ-[0-9A-Z]{6}([0-9A-Z]{3})?$/.test(upper) ? upper : '';
+}
+
+function sanitizeDailyKey(value: unknown): string {
+  const s = String(value || '').trim();
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : '';
 }
 
 function sanitizeWeekKey(value: unknown): string {

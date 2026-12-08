@@ -1919,32 +1919,29 @@ export class GameRenderer {
     );
 
     // 2) 每日订单
-    const orderInfo = this.core.getTodayChallengeInfo();
-    const orderClaimed = this.core.dailyState.claimed;
     drawCardBase(
       startY + (cardH + gap),
-      '每日订单',
+      '今日一码',
       '#8B5CF6',
-      orderInfo.title,
-      orderInfo.tag,
-      orderClaimed
-        ? `连续完成 ${this.core.dailyState.streakDays} 天 · 今日已领`
-        : `目标 ${orderInfo.targetHeight} 层 · 首通随机道具 ×1`,
+      '全服同参数 · 每日一局',
+      '每天 0 点换码 · 全服同场竞技',
+      this.core.dailySeed.status === 'ok' && this.core.dailySeedRank
+        ? `今日一码：名次 #${this.core.dailySeedRank} · 每日 0 点换码`
+        : '今日一码：待挑战 · 每日 0 点换码',
       '#C4B5FD',
     );
     drawCardCta(
       'ev_daily_order',
       startY + (cardH + gap),
-      orderClaimed ? '今日已完成' : '开始今日订单',
+      '查看今日一码',
       '#A78BFA',
       '#7C3AED',
       '#4C1D95',
       () => {
         this.platform.playSound('click');
         this.core.trackEvent('events_card_click', { card: 'order' });
-        this.core.startDailyChallenge();
+        this.core.openDailyChallenge();
       },
-      orderClaimed,
     );
 
     // 3) 今日怪物理
@@ -2813,7 +2810,7 @@ export class GameRenderer {
       nextCenterPillY += 26;
     }
 
-    if (this.core.honeyBoostDrops > 0 && !this.core.isCollapsing && !this.core.activeStage) {
+    if (this.core.honeyBoostDrops > 0 && !this.core.isCollapsing) {
       roundRectPath(ctx, cx - 62, nextCenterPillY, 124, 20, 10);
       ctx.fillStyle = 'rgba(180, 83, 9, 0.92)';
       ctx.fill();
@@ -2829,7 +2826,7 @@ export class GameRenderer {
     }
 
     if (this.core.magnetDropsRemaining > 0 && !this.core.isCollapsing) {
-      const magY = this.core.activeStage ? 142 : nextCenterPillY;
+      const magY = nextCenterPillY;
       roundRectPath(ctx, cx - 56, magY, 112, 20, 10);
       ctx.fillStyle = 'rgba(107, 33, 168, 0.9)';
       ctx.fill();
@@ -2841,12 +2838,10 @@ export class GameRenderer {
       ctx.textBaseline = 'middle';
       ctx.fillStyle = '#FAF5FF';
       ctx.fillText(`🧲 磁吸剩余 ${this.core.magnetDropsRemaining} 次`, cx, magY + 10);
-      if (!this.core.activeStage) {
-        nextCenterPillY += 24;
-      }
+      nextCenterPillY += 24;
     }
 
-    if (this.core.glazeBoostRemaining > 0 && !this.core.isCollapsing && !this.core.activeStage) {
+    if (this.core.glazeBoostRemaining > 0 && !this.core.isCollapsing) {
       const glazeY = nextCenterPillY;
       roundRectPath(ctx, cx - 58, glazeY, 116, 20, 10);
       ctx.fillStyle = 'rgba(154, 52, 18, 0.9)';
@@ -2969,6 +2964,18 @@ export class GameRenderer {
     } else if (this.core.combo >= 1 && this.core.streakNoticeTimer > 0) {
       this.drawStreakStarburst(ctx, comboCenterX, comboCenterY + 6);
     }
+    if (this.core.perfectWindowNoticeTimer > 0) {
+      drawFittedText(
+        ctx,
+        '判定收紧中',
+        comboCenterX,
+        comboCenterY + 42,
+        120,
+        '800 10px system-ui, "PingFang SC", sans-serif',
+        '#FDE047',
+        'center',
+      );
+    }
 
     // 右侧风力风向标（下移拉开与静音键间距并放大卡片尺寸，兼容闯关/无尽/工坊风力）
     if (this.core.getActiveWindMax() > 0) {
@@ -2977,22 +2984,22 @@ export class GameRenderer {
 
     // 底部区域（已移除多余的"点击投放"按钮，点击画面任意空白处即可投放）
     if (this.core.state === 'PLAYING' && !this.core.isCollapsing) {
-      if (!this.core.activeStage) {
-        if (this.core.stack.length === 0) {
-          drawOutlinedText(
-            ctx,
-            '轻触上方画面任意处即可投放披萨',
-            cx,
-            574,
-            '700 11px system-ui, "PingFang SC", sans-serif',
-            '#FDE68A',
-            '#2B1005',
-            3,
-          );
-        }
+      if (!this.core.activeStage && this.core.stack.length === 0) {
+        drawOutlinedText(
+          ctx,
+          '轻触上方画面任意处即可投放披萨',
+          cx,
+          574,
+          '700 11px system-ui, "PingFang SC", sans-serif',
+          '#FDE68A',
+          '#2B1005',
+          3,
+        );
+      }
 
-        // 无尽道具栏下移到托盘下方（y=592），避免误触且画面更通透
-        const boosterDefs: Array<{
+      // 闯关也开放道具：位置略上移，避开底部教学卡片
+      const dockY = this.core.activeStage ? 500 : 592;
+      const boosterDefs: Array<{
           type: BoosterType;
           title: string;
           active: boolean;
@@ -3016,11 +3023,11 @@ export class GameRenderer {
           const runCount = this.core.runBoosters[b.type];
           const hasRunStock = runCount > 0;
           const hadSupply = this.core.boosters[b.type] > 0;
-          const canAd = !this.core.activeStage && runCount < 2 && this.core.runBoosterAdClaims[b.type] < 1;
+          const canAd = runCount < 2 && this.core.runBoosterAdClaims[b.type] < 1;
           const bx = slotStartX + idx * (slotW + slotGap);
           this.ui.drawButton(ctx, {
             id: `hud_boost_${b.type}`,
-            rect: { x: bx, y: 592, w: slotW, h: 48 },
+            rect: { x: bx, y: dockY, w: slotW, h: 48 },
             label: b.title,
             subLabel: hasRunStock ? `可用 ×${runCount}` : canAd ? '看广告+1' : hadSupply ? '已用完' : '无库存',
             bgTop: b.active ? '#0E7490' : hasRunStock ? '#78350F' : '#2D1408',
@@ -3033,9 +3040,8 @@ export class GameRenderer {
             onClick: () => {
               this.core.useRunBooster(b.type);
             },
-          });
         });
-      }
+      });
 
       // 新手/新机制教学卡片（第 1、6、11、16 关；稳居餐盘下方实木桌面区）
       if (this.core.activeStage && this.core.stageGuideBanner) {
@@ -5052,13 +5058,13 @@ export class GameRenderer {
     );
 
     const tabs: Array<{ id: LeaderboardTab; label: string }> = [
-      { id: 'STAGE', label: '闯关' },
       { id: 'CLASSIC', label: '经典' },
       { id: 'CHALLENGE', label: '趣味' },
+      { id: 'DAILY', label: '今日' },
       { id: 'WEEKLY', label: '本周' },
     ];
-    const tabW = 80;
     const tabGap = 7;
+    const tabW = Math.min(80, (w - 32 - tabGap * (tabs.length - 1)) / tabs.length);
     const tabStartX = (w - (tabW * tabs.length + tabGap * (tabs.length - 1))) / 2;
 
     tabs.forEach((t, idx) => {
@@ -5099,10 +5105,11 @@ export class GameRenderer {
     }
 
     const isWeeklyTab = this.core.leaderboardTab === 'WEEKLY';
+    const isDailyTab = this.core.leaderboardTab === 'DAILY';
     this.ui.drawButton(ctx, {
       id: 'rank_play_now',
       rect: { x: 46, y: 602, w: w - 92, h: 50 },
-      label: isWeeklyTab ? '立即挑战本周主题' : '立即开局冲击榜首',
+      label: isWeeklyTab ? '立即挑战本周主题' : isDailyTab ? '开始今日一码' : '立即开局冲击榜首',
       bgTop: '#FB923C',
       bgBottom: '#EA580C',
       lipColor: '#9A3412',
@@ -5112,6 +5119,8 @@ export class GameRenderer {
         this.platform.playSound('click');
         if (isWeeklyTab) {
           this.core.startWeeklyChallenge();
+        } else if (isDailyTab) {
+          this.core.openDailyChallenge();
         } else {
           this.core.startClassicGame();
         }
@@ -5341,9 +5350,21 @@ export class GameRenderer {
       ctx.font = '800 11px system-ui, "PingFang SC", sans-serif';
       ctx.fillStyle = '#F59E0B';
       ctx.textAlign = 'left';
-      ctx.fillText('全服排名 / 玩家代号', listX + 16, listY + 22);
+      ctx.fillText(
+        tab === 'DAILY' ? '今日一码 / 玩家代号' : '全服排名 / 玩家代号',
+        listX + 16,
+        listY + 22,
+      );
       ctx.textAlign = 'right';
-      ctx.fillText(tab === 'STAGE' ? '关卡 · 星数 · 总分' : '高度 · 精准 · 总分', listX + listW - 16, listY + 22);
+      ctx.fillText(
+        tab === 'STAGE'
+          ? '关卡 · 星数 · 总分'
+          : tab === 'DAILY'
+            ? '今日高度 · 总分'
+            : '高度 · 精准 · 总分',
+        listX + listW - 16,
+        listY + 22,
+      );
 
       const entries = rank.entries.slice(0, 7);
       ctx.textBaseline = 'middle';
@@ -5385,7 +5406,7 @@ export class GameRenderer {
             item.isMe ? '#6EE7B7' : '#FFFBEB',
             'left',
           );
-          const fallbackMode = tab === 'STAGE' ? '主厨闯关' : tab === 'CHALLENGE' ? '趣味挑战' : '无尽冲分';
+          const fallbackMode = tab === 'STAGE' ? '主厨闯关' : tab === 'CHALLENGE' ? '趣味挑战' : tab === 'DAILY' ? '今日一码' : '无尽冲分';
           drawFittedText(
             ctx,
             this.core.normalizeModeName(item.modeName || fallbackMode),
@@ -5420,8 +5441,21 @@ export class GameRenderer {
       const mySummary =
         tab === 'STAGE'
           ? `我的全服排名 ${rank.myRank ? `#${rank.myRank}` : '未上榜'} · 最高第 ${rank.myBestStage ?? 0} 关 / ★${rank.myBestStars ?? 0} · 共 ${rank.total} 人`
-          : `我的全服排名 ${rank.myRank ? `#${rank.myRank}` : '未上榜'} · 个人最高 ${rank.myBest} · 共 ${rank.total} 人`;
+          : tab === 'DAILY'
+            ? `今日名次 ${rank.myRank ? `#${rank.myRank}` : '未上榜'} · 共 ${rank.total} 人`
+            : `我的全服排名 ${rank.myRank ? `#${rank.myRank}` : '未上榜'} · 个人最高 ${rank.myBest} · 共 ${rank.total} 人`;
       ctx.fillText(mySummary, cx, listY + listH - 28);
+      return;
+    }
+
+    if (tab === 'DAILY') {
+      ctx.textAlign = 'center';
+      ctx.font = '800 14px system-ui, "PingFang SC", sans-serif';
+      ctx.fillStyle = '#FDE68A';
+      ctx.fillText('今日榜需要联网', cx, listY + 190);
+      ctx.font = '600 11px system-ui, "PingFang SC", sans-serif';
+      ctx.fillStyle = '#CBD5E1';
+      ctx.fillText('拉取今日一码后即可查看全服今日名次', cx, listY + 216);
       return;
     }
 
@@ -5733,12 +5767,26 @@ export class GameRenderer {
       5,
     );
 
+    if (this.core.runScoreTainted) {
+      roundRectPath(ctx, cx - 31, my + 90, 62, 16, 8);
+      ctx.fillStyle = 'rgba(251, 191, 36, 0.18)';
+      ctx.fill();
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = 'rgba(253, 224, 71, 0.7)';
+      ctx.stroke();
+      ctx.font = '800 9px system-ui, "PingFang SC", sans-serif';
+      ctx.fillStyle = '#FDE047';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('已用道具', cx, my + 98);
+    }
+
     const isNewBest = this.core.score > 0 && this.core.score >= this.core.bestScore;
     drawFittedText(
       ctx,
       isNewBest ? '★ 刷新个人最高分! ★' : `${this.core.activeModeName}`,
       cx,
-      my + 106,
+      this.core.runScoreTainted ? my + 114 : my + 106,
       mw - 28,
       '800 12px system-ui, "PingFang SC", sans-serif',
       isNewBest ? '#FDE047' : '#FDBA74',
@@ -5771,6 +5819,21 @@ export class GameRenderer {
       ctx.fillStyle = '#FFFFFF';
       ctx.fillText(st.val, sx + statW / 2, sy + 41);
     });
+
+    if (this.core.dailySeedRun) {
+      drawFittedText(
+        ctx,
+        this.core.dailySeedRank !== null
+          ? `今日一码 · 今日名次 #${this.core.dailySeedRank}`
+          : '今日一码 · 正在结算今日名次',
+        cx,
+        my + 198,
+        mw - 36,
+        '800 11px system-ui, "PingFang SC", sans-serif',
+        '#FDE047',
+        'center',
+      );
+    }
 
     const target = this.core.challengeTarget;
     if (target && !verdict) {
@@ -5985,6 +6048,176 @@ export class GameRenderer {
   }
 
   /** 今日特色订单弹窗：展示今日主题、规则、目标与随机道具奖励。已完成时呈现 Image 3 样式（含连续完成天数，无开始按钮）。 */
+  private drawDailySeedLoadingModal(ctx: CanvasRenderingContext2D): void {
+    const w = LOGICAL_WIDTH;
+    const h = LOGICAL_HEIGHT;
+    const cx = w / 2;
+    this.ui.registerButton({
+      id: 'ds_loading_blocker',
+      rect: { x: 0, y: 0, w, h },
+      label: '',
+      bgTop: '',
+      bgBottom: '',
+      lipColor: '',
+      onClick: () => {},
+    });
+    ctx.save();
+    this.fillViewport(ctx, 'rgba(12, 6, 3, 0.86)');
+    const mw = Math.min(300, w - 40);
+    const mh = 170;
+    const mx = cx - mw / 2;
+    const my = Math.round((h - mh) / 2);
+    roundRectPath(ctx, mx, my, mw, mh, 20);
+    ctx.fillStyle = 'rgba(34, 14, 6, 0.96)';
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = 'rgba(253, 224, 71, 0.6)';
+    ctx.stroke();
+    ctx.font = '900 18px system-ui, "PingFang SC", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#FDE047';
+    ctx.fillText('今日一码', cx, my + 42);
+    ctx.font = '700 11px system-ui, "PingFang SC", sans-serif';
+    ctx.fillStyle = '#FDBA74';
+    ctx.fillText('正在拉取全服种子码…', cx, my + 74);
+    this.ui.drawButton(ctx, {
+      id: 'ds_loading_back',
+      rect: { x: mx + 40, y: my + 104, w: mw - 80, h: 36 },
+      label: '返回',
+      bgTop: '#94A3B8',
+      bgBottom: '#475569',
+      lipColor: '#1E293B',
+      fontSize: 12,
+      radius: 12,
+      onClick: () => {
+        this.platform.playSound('click');
+        this.core.closeDailyChallenge();
+      },
+    });
+    ctx.restore();
+  }
+
+  /** 今日一码：全服同一 PZ 码，成绩进 CHALLENGE 的 DAILY 分组。 */
+  private drawDailySeedModal(ctx: CanvasRenderingContext2D): void {
+    const w = LOGICAL_WIDTH;
+    const h = LOGICAL_HEIGHT;
+    const cx = w / 2;
+    const seed = this.core.dailySeed;
+    this.ui.registerButton({
+      id: 'ds_blocker',
+      rect: { x: 0, y: 0, w, h },
+      label: '',
+      bgTop: '',
+      bgBottom: '',
+      lipColor: '',
+      onClick: () => {},
+    });
+
+    ctx.save();
+    this.fillViewport(ctx, 'rgba(12, 6, 3, 0.86)');
+    const mw = Math.min(342, w - 24);
+    const mh = 330;
+    const mx = cx - mw / 2;
+    const my = Math.round((h - mh) / 2);
+    roundRectPath(ctx, mx, my, mw, mh, 24);
+    ctx.fillStyle = 'rgba(34, 14, 6, 0.96)';
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = 'rgba(253, 224, 71, 0.72)';
+    ctx.stroke();
+
+    drawOutlinedText(
+      ctx,
+      '今日一码',
+      cx,
+      my + 32,
+      '900 21px system-ui, "PingFang SC", sans-serif',
+      '#FDE047',
+      '#3B1A08',
+      4,
+    );
+    drawFittedText(
+      ctx,
+      '全服同参数 · 每天 0 点换码',
+      cx,
+      my + 54,
+      mw - 40,
+      '700 10px system-ui, "PingFang SC", sans-serif',
+      '#FDBA74',
+      'center',
+    );
+
+    const boxX = mx + 18;
+    const boxY = my + 70;
+    const boxW = mw - 36;
+    const boxH = 134;
+    roundRectPath(ctx, boxX, boxY, boxW, boxH, 16);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = 'rgba(253, 224, 71, 0.35)';
+    ctx.stroke();
+
+    ctx.textAlign = 'left';
+    ctx.font = '800 11px system-ui, "PingFang SC", sans-serif';
+    ctx.fillStyle = '#C4B5FD';
+    ctx.fillText(`${seed.date} · 全服同场`, boxX + 14, boxY + 22);
+    drawFittedText(
+      ctx,
+      seed.code,
+      boxX + boxW / 2,
+      boxY + 55,
+      boxW - 28,
+      '900 20px ui-monospace, "SFMono-Regular", monospace',
+      '#FFFFFF',
+      'center',
+    );
+    ctx.textAlign = 'center';
+    ctx.font = '700 10px system-ui, "PingFang SC", sans-serif';
+    ctx.fillStyle = '#E2E8F0';
+    ctx.fillText(seed.name || '官方厨房', cx, boxY + 80);
+    ctx.fillStyle = '#FBBF24';
+    ctx.font = '800 11px system-ui, "PingFang SC", sans-serif';
+    const rankText =
+      this.core.dailySeedRank !== null
+        ? `今日名次 #${this.core.dailySeedRank} / ${this.core.dailySeedTotal || 0} 人`
+        : '今日还没上榜，做第一个';
+    ctx.fillText(rankText, cx, boxY + 106);
+
+    const btnY = my + mh - 92;
+    this.ui.drawButton(ctx, {
+      id: 'ds_start',
+      rect: { x: mx + 20, y: btnY, w: mw - 40, h: 44 },
+      label: '▶  开始今日一码',
+      bgTop: '#8B5CF6',
+      bgBottom: '#6D28D9',
+      lipColor: '#4C1D95',
+      outlineColor: '#EDE9FE',
+      fontSize: 15,
+      radius: 16,
+      onClick: () => {
+        this.platform.playSound('click');
+        this.core.startDailySeedChallenge();
+      },
+    });
+    this.ui.drawButton(ctx, {
+      id: 'ds_back',
+      rect: { x: mx + 20, y: btnY + 52, w: mw - 40, h: 38 },
+      label: '返回主页',
+      bgTop: '#94A3B8',
+      bgBottom: '#475569',
+      lipColor: '#1E293B',
+      fontSize: 13,
+      radius: 12,
+      onClick: () => {
+        this.platform.playSound('click');
+        this.core.closeDailyChallenge();
+      },
+    });
+    ctx.restore();
+  }
+
   private drawDailyChallengeModal(ctx: CanvasRenderingContext2D): void {
     const w = LOGICAL_WIDTH;
     const h = LOGICAL_HEIGHT;
@@ -5999,6 +6232,15 @@ export class GameRenderer {
       lipColor: '',
       onClick: () => {},
     });
+
+    if (this.core.dailySeed.status === 'ok') {
+      this.drawDailySeedModal(ctx);
+      return;
+    }
+    if (this.core.dailySeed.status === 'loading' || this.core.dailySeed.status === 'idle') {
+      this.drawDailySeedLoadingModal(ctx);
+      return;
+    }
 
     ctx.save();
     this.fillViewport(ctx, 'rgba(12, 6, 3, 0.84)');

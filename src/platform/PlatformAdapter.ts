@@ -28,6 +28,7 @@ import {
   CloudRankResult,
   CloudScorePayload,
   CloudSubmitResult,
+  DailyChallengeSeedResult,
   LabHotEntry,
   LabLikeResult,
   LabHeightResult,
@@ -43,6 +44,7 @@ export type {
   CloudRankResult,
   CloudScorePayload,
   CloudSubmitResult,
+  DailyChallengeSeedResult,
   LabHotEntry,
   LabLikeResult,
   LabHeightResult,
@@ -186,7 +188,8 @@ export interface IPlatformAdapter {
   /** 云端排行榜：未配置云开发环境时返回 false，UI 会显示"未开通"。 */
   cloudLeaderboardEnabled(): boolean;
   cloudSubmitScore(payload: CloudScorePayload): Promise<CloudSubmitResult>;
-  cloudGetTop(category?: CloudRankCategory, limit?: number, weekKey?: string): Promise<CloudRankResult>;
+  cloudGetTop(category?: CloudRankCategory, limit?: number, weekKey?: string, dailyKey?: string): Promise<CloudRankResult>;
+  cloudDailyChallengeSeed(): Promise<DailyChallengeSeedResult>;
   cloudLabTop(limit?: number): Promise<LabTopResult>;
   cloudLabPublish(payload: { code: string; name: string; alias: string; desc?: string; ruleTag?: string; remixOf?: string; targetHeight?: number }): Promise<LabPublishResult>;
   cloudLabLike(code: string): Promise<LabLikeResult>;
@@ -914,8 +917,13 @@ export class PlatformAdapter implements IPlatformAdapter {
     category?: CloudRankCategory,
     limit?: number,
     weekKey?: string,
+    dailyKey?: string,
   ): Promise<CloudRankResult> {
-    return this.cloud.fetchTop(category, limit, weekKey);
+    return this.cloud.fetchTop(category, limit, weekKey, dailyKey);
+  }
+
+  public cloudDailyChallengeSeed(): Promise<DailyChallengeSeedResult> {
+    return this.cloud.fetchDailyChallengeSeed();
   }
 
   public cloudLabTop(limit?: number): Promise<LabTopResult> {
