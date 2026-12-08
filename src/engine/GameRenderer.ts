@@ -5788,14 +5788,31 @@ export class GameRenderer {
     }
 
     const isNewBest = this.core.score > 0 && this.core.score >= this.core.bestScore;
+    let summaryText = isNewBest ? '★ 刷新个人最高分! ★' : `${this.core.activeModeName}`;
+    let summaryColor = isNewBest ? '#FDE047' : '#FDBA74';
+    if (this.core.dailyLabRun) {
+      const rank = this.core.dailyLabRank;
+      const total = this.core.dailyLabTotal;
+      if (rank !== null && rank > 0 && total > 0) {
+        // 百分位：排除自己，第一名恒为 100%，末名 0%
+        const exceed =
+          total <= 1
+            ? 100
+            : Math.max(0, Math.min(100, Math.round(((total - rank) / (total - 1)) * 100)));
+        summaryText = `当前名次 #${rank} 已超过${exceed}%玩家`;
+      } else {
+        summaryText = '当前名次 · 结算中';
+      }
+      summaryColor = '#FDE047';
+    }
     drawFittedText(
       ctx,
-      isNewBest ? '★ 刷新个人最高分! ★' : `${this.core.activeModeName}`,
+      summaryText,
       cx,
       this.core.runScoreTainted ? my + 114 : my + 106,
       mw - 28,
       '800 12px system-ui, "PingFang SC", sans-serif',
-      isNewBest ? '#FDE047' : '#FDBA74',
+      summaryColor,
       'center',
     );
 
@@ -5825,21 +5842,6 @@ export class GameRenderer {
       ctx.fillStyle = '#FFFFFF';
       ctx.fillText(st.val, sx + statW / 2, sy + 41);
     });
-
-    if (this.core.dailyLabRun) {
-      drawFittedText(
-        ctx,
-        this.core.dailyLabRank !== null
-          ? `今日怪物理 · 今日名次 #${this.core.dailyLabRank}`
-          : '今日怪物理 · 正在结算今日名次',
-        cx,
-        my + 198,
-        mw - 36,
-        '800 11px system-ui, "PingFang SC", sans-serif',
-        '#FDE047',
-        'center',
-      );
-    }
 
     const target = this.core.challengeTarget;
     if (target && !verdict) {
