@@ -19,6 +19,8 @@
 const crypto = require('crypto');
 const cloud = require('wx-server-sdk');
 const OFFICIAL_RECIPES = require('./official-recipes.json');
+// 今日怪物理使用冻结的独立码池；official-recipes.json 会随每周内容同步覆盖，不能用于按日定码。
+const DAILY_RECIPES = require('./daily-recipes.json');
 const { getChinaDateKey, getChinaDayEnd, getDailySeedRecipe } = require('./dailySeed');
 
 cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV });
@@ -297,7 +299,7 @@ exports.main = async (event = {}) => {
     if (action === 'dailyChallengeSeed') {
       const now = Date.now();
       const date = getChinaDateKey(now);
-      const recipe = getDailySeedRecipe(date, OFFICIAL_RECIPES);
+      const recipe = getDailySeedRecipe(date, DAILY_RECIPES);
       if (!recipe || !recipe.code) return { error: '今日种子码不可用' };
       return {
         ok: true,

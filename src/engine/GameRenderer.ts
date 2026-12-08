@@ -1918,22 +1918,24 @@ export class GameRenderer {
       },
     );
 
-    // 2) 每日订单
+    // 2) 每日订单：小任务 + 道具奖励，不进榜
+    const orderInfo = this.core.getTodayChallengeInfo();
+    const orderClaimed = this.core.dailyState.claimed;
     drawCardBase(
       startY + (cardH + gap),
-      '今日一码',
+      '每日订单',
       '#8B5CF6',
-      '全服同参数 · 每日一局',
-      '每天 0 点换码 · 全服同场竞技',
-      this.core.dailySeed.status === 'ok' && this.core.dailySeedRank
-        ? `今日一码：名次 #${this.core.dailySeedRank} · 每日 0 点换码`
-        : '今日一码：待挑战 · 每日 0 点换码',
+      orderInfo.title,
+      orderInfo.tag,
+      orderClaimed
+        ? `连续完成 ${this.core.dailyState.streakDays} 天 · 今日已领`
+        : `目标 ${orderInfo.targetHeight} 层 · 首通随机道具 ×1`,
       '#C4B5FD',
     );
     drawCardCta(
       'ev_daily_order',
       startY + (cardH + gap),
-      '查看今日一码',
+      orderClaimed ? '今日已完成' : '查看今日订单',
       '#A78BFA',
       '#7C3AED',
       '#4C1D95',
@@ -1944,22 +1946,25 @@ export class GameRenderer {
       },
     );
 
-    // 3) 今日怪物理
+    // 3) 今日怪物理：全服同参数 + 今日榜
     const todayLab = this.core.getTodayLabRecipe();
     const labPlays = this.core.labDaily.plays;
+    const labRank = this.core.dailyLabRank;
     drawCardBase(
       startY + 2 * (cardH + gap),
       '今日怪物理',
       '#F59E0B',
       todayLab.recipe.name,
       todayLab.recipe.desc,
-      labPlays > 0 ? `今日已玩 ${labPlays} 次 · 不计入榜单` : '每日限定怪物理 · 不计入榜单',
+      labRank !== null
+        ? `今日名次 #${labRank} · 已玩 ${labPlays} 次 · 计入今日榜`
+        : '每日同参数 · 全服今日榜',
       '#FDE68A',
     );
     drawCardCta(
       'ev_today_lab',
       startY + 2 * (cardH + gap),
-      '开始怪物理',
+      '开始今日怪物理',
       '#FB923C',
       '#EA580C',
       '#9A3412',
@@ -5058,6 +5063,7 @@ export class GameRenderer {
     );
 
     const tabs: Array<{ id: LeaderboardTab; label: string }> = [
+      { id: 'STAGE', label: '闯关' },
       { id: 'CLASSIC', label: '经典' },
       { id: 'CHALLENGE', label: '趣味' },
       { id: 'DAILY', label: '今日' },
@@ -5109,7 +5115,7 @@ export class GameRenderer {
     this.ui.drawButton(ctx, {
       id: 'rank_play_now',
       rect: { x: 46, y: 602, w: w - 92, h: 50 },
-      label: isWeeklyTab ? '立即挑战本周主题' : isDailyTab ? '开始今日一码' : '立即开局冲击榜首',
+      label: isWeeklyTab ? '立即挑战本周主题' : isDailyTab ? '开始今日怪物理' : '立即开局冲击榜首',
       bgTop: '#FB923C',
       bgBottom: '#EA580C',
       lipColor: '#9A3412',
@@ -5120,7 +5126,7 @@ export class GameRenderer {
         if (isWeeklyTab) {
           this.core.startWeeklyChallenge();
         } else if (isDailyTab) {
-          this.core.openDailyChallenge();
+          this.core.startTodayLabRecipe();
         } else {
           this.core.startClassicGame();
         }
@@ -5351,7 +5357,7 @@ export class GameRenderer {
       ctx.fillStyle = '#F59E0B';
       ctx.textAlign = 'left';
       ctx.fillText(
-        tab === 'DAILY' ? '今日一码 / 玩家代号' : '全服排名 / 玩家代号',
+        tab === 'DAILY' ? '今日怪物理 / 玩家代号' : '全服排名 / 玩家代号',
         listX + 16,
         listY + 22,
       );
@@ -5406,7 +5412,7 @@ export class GameRenderer {
             item.isMe ? '#6EE7B7' : '#FFFBEB',
             'left',
           );
-          const fallbackMode = tab === 'STAGE' ? '主厨闯关' : tab === 'CHALLENGE' ? '趣味挑战' : tab === 'DAILY' ? '今日一码' : '无尽冲分';
+          const fallbackMode = tab === 'STAGE' ? '主厨闯关' : tab === 'CHALLENGE' ? '趣味挑战' : tab === 'DAILY' ? '今日怪物理' : '无尽冲分';
           drawFittedText(
             ctx,
             this.core.normalizeModeName(item.modeName || fallbackMode),
@@ -5455,7 +5461,7 @@ export class GameRenderer {
       ctx.fillText('今日榜需要联网', cx, listY + 190);
       ctx.font = '600 11px system-ui, "PingFang SC", sans-serif';
       ctx.fillStyle = '#CBD5E1';
-      ctx.fillText('拉取今日一码后即可查看全服今日名次', cx, listY + 216);
+      ctx.fillText('拉取今日怪物理成绩后即可查看全服今日名次', cx, listY + 216);
       return;
     }
 
@@ -5820,12 +5826,12 @@ export class GameRenderer {
       ctx.fillText(st.val, sx + statW / 2, sy + 41);
     });
 
-    if (this.core.dailySeedRun) {
+    if (this.core.dailyLabRun) {
       drawFittedText(
         ctx,
-        this.core.dailySeedRank !== null
-          ? `今日一码 · 今日名次 #${this.core.dailySeedRank}`
-          : '今日一码 · 正在结算今日名次',
+        this.core.dailyLabRank !== null
+          ? `今日怪物理 · 今日名次 #${this.core.dailyLabRank}`
+          : '今日怪物理 · 正在结算今日名次',
         cx,
         my + 198,
         mw - 36,
@@ -6047,177 +6053,6 @@ export class GameRenderer {
     };
   }
 
-  /** 今日特色订单弹窗：展示今日主题、规则、目标与随机道具奖励。已完成时呈现 Image 3 样式（含连续完成天数，无开始按钮）。 */
-  private drawDailySeedLoadingModal(ctx: CanvasRenderingContext2D): void {
-    const w = LOGICAL_WIDTH;
-    const h = LOGICAL_HEIGHT;
-    const cx = w / 2;
-    this.ui.registerButton({
-      id: 'ds_loading_blocker',
-      rect: { x: 0, y: 0, w, h },
-      label: '',
-      bgTop: '',
-      bgBottom: '',
-      lipColor: '',
-      onClick: () => {},
-    });
-    ctx.save();
-    this.fillViewport(ctx, 'rgba(12, 6, 3, 0.86)');
-    const mw = Math.min(300, w - 40);
-    const mh = 170;
-    const mx = cx - mw / 2;
-    const my = Math.round((h - mh) / 2);
-    roundRectPath(ctx, mx, my, mw, mh, 20);
-    ctx.fillStyle = 'rgba(34, 14, 6, 0.96)';
-    ctx.fill();
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = 'rgba(253, 224, 71, 0.6)';
-    ctx.stroke();
-    ctx.font = '900 18px system-ui, "PingFang SC", sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#FDE047';
-    ctx.fillText('今日一码', cx, my + 42);
-    ctx.font = '700 11px system-ui, "PingFang SC", sans-serif';
-    ctx.fillStyle = '#FDBA74';
-    ctx.fillText('正在拉取全服种子码…', cx, my + 74);
-    this.ui.drawButton(ctx, {
-      id: 'ds_loading_back',
-      rect: { x: mx + 40, y: my + 104, w: mw - 80, h: 36 },
-      label: '返回',
-      bgTop: '#94A3B8',
-      bgBottom: '#475569',
-      lipColor: '#1E293B',
-      fontSize: 12,
-      radius: 12,
-      onClick: () => {
-        this.platform.playSound('click');
-        this.core.closeDailyChallenge();
-      },
-    });
-    ctx.restore();
-  }
-
-  /** 今日一码：全服同一 PZ 码，成绩进 CHALLENGE 的 DAILY 分组。 */
-  private drawDailySeedModal(ctx: CanvasRenderingContext2D): void {
-    const w = LOGICAL_WIDTH;
-    const h = LOGICAL_HEIGHT;
-    const cx = w / 2;
-    const seed = this.core.dailySeed;
-    this.ui.registerButton({
-      id: 'ds_blocker',
-      rect: { x: 0, y: 0, w, h },
-      label: '',
-      bgTop: '',
-      bgBottom: '',
-      lipColor: '',
-      onClick: () => {},
-    });
-
-    ctx.save();
-    this.fillViewport(ctx, 'rgba(12, 6, 3, 0.86)');
-    const mw = Math.min(342, w - 24);
-    const mh = 330;
-    const mx = cx - mw / 2;
-    const my = Math.round((h - mh) / 2);
-    roundRectPath(ctx, mx, my, mw, mh, 24);
-    ctx.fillStyle = 'rgba(34, 14, 6, 0.96)';
-    ctx.fill();
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = 'rgba(253, 224, 71, 0.72)';
-    ctx.stroke();
-
-    drawOutlinedText(
-      ctx,
-      '今日一码',
-      cx,
-      my + 32,
-      '900 21px system-ui, "PingFang SC", sans-serif',
-      '#FDE047',
-      '#3B1A08',
-      4,
-    );
-    drawFittedText(
-      ctx,
-      '全服同参数 · 每天 0 点换码',
-      cx,
-      my + 54,
-      mw - 40,
-      '700 10px system-ui, "PingFang SC", sans-serif',
-      '#FDBA74',
-      'center',
-    );
-
-    const boxX = mx + 18;
-    const boxY = my + 70;
-    const boxW = mw - 36;
-    const boxH = 134;
-    roundRectPath(ctx, boxX, boxY, boxW, boxH, 16);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
-    ctx.fill();
-    ctx.lineWidth = 1.5;
-    ctx.strokeStyle = 'rgba(253, 224, 71, 0.35)';
-    ctx.stroke();
-
-    ctx.textAlign = 'left';
-    ctx.font = '800 11px system-ui, "PingFang SC", sans-serif';
-    ctx.fillStyle = '#C4B5FD';
-    ctx.fillText(`${seed.date} · 全服同场`, boxX + 14, boxY + 22);
-    drawFittedText(
-      ctx,
-      seed.code,
-      boxX + boxW / 2,
-      boxY + 55,
-      boxW - 28,
-      '900 20px ui-monospace, "SFMono-Regular", monospace',
-      '#FFFFFF',
-      'center',
-    );
-    ctx.textAlign = 'center';
-    ctx.font = '700 10px system-ui, "PingFang SC", sans-serif';
-    ctx.fillStyle = '#E2E8F0';
-    ctx.fillText(seed.name || '官方厨房', cx, boxY + 80);
-    ctx.fillStyle = '#FBBF24';
-    ctx.font = '800 11px system-ui, "PingFang SC", sans-serif';
-    const rankText =
-      this.core.dailySeedRank !== null
-        ? `今日名次 #${this.core.dailySeedRank} / ${this.core.dailySeedTotal || 0} 人`
-        : '今日还没上榜，做第一个';
-    ctx.fillText(rankText, cx, boxY + 106);
-
-    const btnY = my + mh - 92;
-    this.ui.drawButton(ctx, {
-      id: 'ds_start',
-      rect: { x: mx + 20, y: btnY, w: mw - 40, h: 44 },
-      label: '▶  开始今日一码',
-      bgTop: '#8B5CF6',
-      bgBottom: '#6D28D9',
-      lipColor: '#4C1D95',
-      outlineColor: '#EDE9FE',
-      fontSize: 15,
-      radius: 16,
-      onClick: () => {
-        this.platform.playSound('click');
-        this.core.startDailySeedChallenge();
-      },
-    });
-    this.ui.drawButton(ctx, {
-      id: 'ds_back',
-      rect: { x: mx + 20, y: btnY + 52, w: mw - 40, h: 38 },
-      label: '返回主页',
-      bgTop: '#94A3B8',
-      bgBottom: '#475569',
-      lipColor: '#1E293B',
-      fontSize: 13,
-      radius: 12,
-      onClick: () => {
-        this.platform.playSound('click');
-        this.core.closeDailyChallenge();
-      },
-    });
-    ctx.restore();
-  }
-
   private drawDailyChallengeModal(ctx: CanvasRenderingContext2D): void {
     const w = LOGICAL_WIDTH;
     const h = LOGICAL_HEIGHT;
@@ -6232,15 +6067,6 @@ export class GameRenderer {
       lipColor: '',
       onClick: () => {},
     });
-
-    if (this.core.dailySeed.status === 'ok') {
-      this.drawDailySeedModal(ctx);
-      return;
-    }
-    if (this.core.dailySeed.status === 'loading' || this.core.dailySeed.status === 'idle') {
-      this.drawDailySeedLoadingModal(ctx);
-      return;
-    }
 
     ctx.save();
     this.fillViewport(ctx, 'rgba(12, 6, 3, 0.84)');

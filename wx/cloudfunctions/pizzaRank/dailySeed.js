@@ -1,5 +1,5 @@
 /**
- * 每日一码：按 UTC+8 日期从官方合法 PZ 码池确定性选择。
+ * 每日一码：按 UTC+8 日期从冻结的 daily-recipes.json 确定性选择。
  * 与客户端 src/engine/dailySeed.ts 保持相同的 FNV-1a 映射。
  */
 function getDailySeedIndex(dateKey, poolSize) {

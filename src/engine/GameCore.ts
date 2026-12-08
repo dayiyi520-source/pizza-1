@@ -7,7 +7,9 @@
  */
 
 import { clampPhysicsConfig, encodePhysicsCode } from './challengeCode';
+import DAILY_RECIPE_SOURCE from './daily-recipes.json';
 import OFFICIAL_RECIPE_SOURCE from './official-recipes.json';
+import { getDailySeedIndex } from './dailySeed';
 import {
   CloudRankResult,
   IPlatformAdapter,
@@ -328,6 +330,12 @@ export interface OfficialChallengeRecipe extends RecipeCard {
 const OFFICIAL_RECIPE_DEFS = OFFICIAL_RECIPE_SOURCE as Array<
   Omit<OfficialChallengeRecipe, 'code' | 'official'>
 >;
+const DAILY_RECIPE_DEFS = DAILY_RECIPE_SOURCE as Array<{
+  code: string;
+  name: string;
+  desc: string;
+  accent?: string;
+}>;
 
 const STORAGE_PIZZA_SKIN_KEY = 'pizza_tower_skin_v1';
 const STORAGE_PIZZA_SKINS_KEY = 'pizza_tower_skins_v1';
@@ -1052,7 +1060,7 @@ export class GameCore {
   public dailyState = { date: '', claimed: false, streakDays: 1, lastCompletedDate: '' };
   /** 本局每日挑战固定信息：跨天结算仍按开局那天的目标判定，不被新一天主题覆盖。 */
   private dailyRun: { dateKey: string; targetHeight: number } | null = null;
-  /** 今日一码：云端下发的全服同参数种子。 */
+  /** 今日怪物理：从冻结 daily 码池确定当日同参数配方。 */
   public dailySeed: {
     status: 'idle' | 'loading' | 'ok' | 'fallback';
     date: string;
@@ -1062,10 +1070,12 @@ export class GameCore {
     desc: string;
     message: string;
   } = { status: 'idle', date: '', code: '', expiry: 0, name: '', desc: '', message: '' };
-  public dailySeedRun = false;
-  public dailySeedRank: number | null = null;
-  public dailySeedTotal = 0;
-  public dailySeedBest = 0;
+  /** 本局是否为今日怪物理：仅此类局带 dailyKey 上报今日榜。 */
+  public dailyLabRun = false;
+  public dailyLabDate = '';
+  public dailyLabRank: number | null = null;
+  public dailyLabTotal = 0;
+  public dailyLabBest = 0;
   /** 今日怪物理局本地游玩记录（独立于 dailyState） */
   public labDaily: { date: string; plays: number } = { date: '', plays: 0 };
   public labDailyTipShown = false;
@@ -2688,7 +2698,8 @@ export class GameCore {
     const keepTarget = this.challengeTarget;
     const keepOpponent = this.challengeOpponentAlias;
     const keepOriginalTarget = this.challengeOriginalTarget;
-    const keepDailySeedRun = this.dailySeedRun;
+    const keepDailyLabRun = this.dailyLabRun;
+    const keepDailyLabDate = this.dailyLabDate;
     this.ensureDailyBoosterGift();
     if (this.isLabDailyRun) {
       this.ensureLabDailyDate();
@@ -2705,7 +2716,8 @@ export class GameCore {
     this.challengeTarget = keepTarget;
     this.challengeOpponentAlias = keepOpponent;
     this.challengeOriginalTarget = keepOriginalTarget;
-    this.dailySeedRun = keepDailySeedRun;
+    this.dailyLabRun = keepDailyLabRun;
+    this.dailyLabDate = keepDailyLabDate;
     if (this.runSeedKey) {
       this.resetSeededRng();
     } else {
@@ -3091,30 +3103,35 @@ export class GameCore {
     return true;
   }
 
-  /** 按本地日期字符串确定性地选取今日怪物理配方（同一天所有人一致，跨天自动切换）。 */
+  /** 按日期从冻结 daily 码池确定性选取今日怪物理配方（跨天自动切换，不受周更池影响）。 */
   public getTodayLabRecipe(dateOverride?: string): {
     dateKey: string;
     recipe: RecipeCard;
     code: string;
   } {
     const dateKey = dateOverride ?? this.todayKey();
-    let hash = 2166136261;
-    for (let i = 0; i < dateKey.length; i++) {
-      hash ^= dateKey.charCodeAt(i);
-      hash = Math.imul(hash, 16777619);
+    const idx = getDailySeedIndex(dateKey, DAILY_RECIPE_DEFS.length);
+    const entry = DAILY_RECIPE_DEFS[idx];
+    const config = this.decodeChallengeCode(entry.code);
+    if (!config) {
+      const fallback = this.recipeCards[idx % this.recipeCards.length];
+      return {
+        dateKey,
+        recipe: fallback,
+        code: this.encodeChallengeCode(fallback.config),
+      };
     }
-    const activeOfficial = this.getActiveOfficialRecipes();
-    const pool: RecipeCard[] = activeOfficial.length > 0
-      ? activeOfficial
-      : this.recipeCards;
-    const idx = (hash >>> 0) % pool.length;
-    const recipe = pool[idx];
-    const official = activeOfficial.find((r) => r.id === recipe.id);
-    return {
-      dateKey,
-      recipe,
-      code: official?.code ?? this.encodeChallengeCode(recipe.config),
-    };
+    const official = this.officialChallengeRecipes.find((r) => r.code === entry.code);
+    const recipe: RecipeCard = official
+      ? { ...official, name: entry.name || official.name, desc: entry.desc || official.desc }
+      : {
+          id: `daily_${entry.code}`,
+          name: entry.name,
+          desc: entry.desc,
+          accent: entry.accent ?? '#F59E0B',
+          config,
+        };
+    return { dateKey, recipe, code: entry.code };
   }
 
   public startTodayLabRecipe(): void {
@@ -3134,11 +3151,15 @@ export class GameCore {
     this.isWeeklyRun = false;
     this.isLabDailyRun = true;
     this.resetRunState();
+    this.dailyLabRun = true;
+    this.dailyLabDate = dateKey;
+    this.dailyLabRank = null;
     this.setRunSeed(`lab_daily|v1|${dateKey}|${code}`);
     this.state = 'PLAYING';
     this.preRunLoadoutOpen = true;
     this.platform.noteRunStarted();
     this.beginAnalyticsRun('lab_daily', { recipe: recipe.id });
+    this.trackEvent('daily_lab_start', { date: dateKey, code, mode: 'lab_daily' });
   }
 
   public openLeaderboard(tab?: LeaderboardTab): void {
@@ -3159,7 +3180,7 @@ export class GameCore {
   /** 当前模式对应的默认榜单页。 */
   public getDefaultLeaderboardTab(): LeaderboardTab {
     if (this.isWeeklyRun) return 'WEEKLY';
-    if (this.activeStage) return 'CLASSIC';
+    if (this.activeStage) return 'STAGE';
     if (this.activeChallengeCode === 'CLASSIC') return 'CLASSIC';
     return 'CHALLENGE';
   }
@@ -3258,7 +3279,7 @@ export class GameCore {
     };
   }
 
-  /** 拉今日全服种子；旧云函数返回错误时保留 fallback，让 UI 回退原每日订单。 */
+  /** 拉今日怪物理的官方种子；旧云函数不可用时回退本地冻结码池。 */
   public async refreshDailySeed(): Promise<void> {
     const today = this.todayKey();
     if (this.dailySeed.status === 'ok' && this.dailySeed.date === today) {
@@ -3288,48 +3309,26 @@ export class GameCore {
       expiry: 0,
       name: '',
       desc: '',
-      message: res.message || '旧版云端暂无今日一码，已回退每日订单',
+      message: res.message || '旧版云端暂无今日怪物理种子，已回退本地冻结码池',
     };
   }
 
-  /** 拉今日一码的 CHALLENGE 分组名次；不污染原有四榜缓存。 */
+  /** 拉今日怪物理的 CHALLENGE 分组名次；不污染四榜缓存。 */
   public async refreshDailySeedRank(): Promise<void> {
-    if (this.dailySeed.status !== 'ok' || !this.dailySeed.date) return;
-    const res = await this.platform.cloudGetTop('CHALLENGE', 20, undefined, this.dailySeed.date);
+    const dateKey = this.dailyLabDate || (this.dailySeed.status === 'ok' ? this.dailySeed.date : '');
+    if (!dateKey) return;
+    const res = await this.platform.cloudGetTop('CHALLENGE', 20, undefined, dateKey);
     if (res.status === 'ok') {
-      this.dailySeedRank = res.myRank;
-      this.dailySeedTotal = res.total;
-      this.dailySeedBest = res.myBest;
+      this.dailyLabRank = res.myRank;
+      this.dailyLabTotal = res.total;
+      this.dailyLabBest = res.myBest;
     }
-  }
-
-  public startDailySeedChallenge(): void {
-    if (this.dailySeed.status !== 'ok' || !this.dailySeed.code) {
-      this.startDailyChallenge();
-      return;
-    }
-    const config = this.decodeChallengeCode(this.dailySeed.code);
-    if (!config) {
-      this.showToast('今日一码解析失败，已回退每日订单');
-      this.startDailyChallenge();
-      return;
-    }
-    const seed = this.dailySeed;
-    this.startChallengeGame(config, `今日一码 · ${seed.date}`, seed.code, false);
-    this.dailySeedRun = true;
-    this.dailySeedRank = null;
-    this.trackEvent('daily_challenge_start', {
-      date: seed.date,
-      code: seed.code,
-      mode: 'challenge',
-    });
   }
 
   public openDailyChallenge(): void {
     this.ensureDailyStateDate();
     this.previousState = this.state;
     this.state = 'DAILY_CHALLENGE';
-    void this.refreshDailySeed();
   }
 
   public closeDailyChallenge(): void {
@@ -3917,6 +3916,9 @@ export class GameCore {
     this.magnetPerfectPending = false;
     this.runBoosterAdClaims = { shield: 0, honey: 0, glaze: 0, magnet: 0 };
     this.runScoreTainted = false;
+    // 今日怪物理仅在本局有效；重试由 restartCurrentGame 的 keep/restore 保留。
+    this.dailyLabRun = false;
+    this.dailyLabDate = '';
     this.preRunLoadoutOpen = false;
     // 闯关与无尽都允许带入道具作为消耗口；每样最多 2 个。
     this.runBoosters = {
@@ -5398,12 +5400,10 @@ export class GameCore {
   }
 
   private recordLeaderboardEntry(): void {
-    // 今日订单与今日怪物理局是系统分发的每日体验，不参与玩家主动挑战榜（本地与云端都不记）
-    if (
-      this.isLabDailyRun ||
-      this.activeModeName.startsWith('今日订单') ||
-      this.activeModeName.startsWith('今日怪物理')
-    ) {
+    // 每日订单是体验任务，不进三榜也不上报云端；今日怪物理只进云端今日榜，不写本地三榜。
+    if (this.activeModeName.startsWith('今日订单')) return;
+    if (this.isLabDailyRun) {
+      if (this.stack.length > 0 || this.score > 0) this.submitCloudScore();
       return;
     }
     if (this.stack.length <= 0 && this.score <= 0) return;
@@ -5455,9 +5455,10 @@ export class GameCore {
   }
 
   public getCurrentCloudCategory(): Exclude<LeaderboardTab, 'DAILY'> | null {
-    if (this.isLabDailyRun || this.activeModeName.startsWith('今日订单')) return null;
+    if (this.activeModeName.startsWith('今日订单')) return null;
     if (this.isWeeklyRun) return 'WEEKLY';
     if (this.activeStage) return 'STAGE';
+    if (this.isLabDailyRun) return 'CHALLENGE';
     if (this.activeChallengeCode === 'CLASSIC') return 'CLASSIC';
     return 'CHALLENGE';
   }
@@ -5475,15 +5476,14 @@ export class GameCore {
     return { maxStage, totalStars };
   }
 
-  /** 将当前模式成绩上报到云端对应分类榜（闯关 / 经典 / 趣味 / 周榜）。 */
+  /** 将当前模式成绩上报到云端对应分类榜（闯关 / 经典 / 趣味 / 今日 / 周榜）。 */
   private submitCloudScore(): void {
-    if (this.isLabDailyRun) return;
     if (!this.platform.cloudLeaderboardEnabled()) return;
     const category = this.getCurrentCloudCategory();
     if (!category) return;
     const progress = this.getStageProgressSummary();
     const weekKey = category === 'WEEKLY' ? this.weeklyRunKey || this.getWeekKey() : undefined;
-    const dailyKey = category === 'CHALLENGE' && this.dailySeedRun ? this.dailySeed.date : undefined;
+    const dailyKey = category === 'CHALLENGE' && this.dailyLabRun ? this.dailyLabDate : undefined;
     void this.platform
       .cloudSubmitScore({
         category,
@@ -5501,13 +5501,13 @@ export class GameCore {
       .then((res) => {
         if (res.ok) {
           if (dailyKey) {
-            this.dailySeedRank = typeof res.rank === 'number' ? res.rank : this.dailySeedRank;
-            this.trackEvent('daily_challenge_result', {
+            this.dailyLabRank = typeof res.rank === 'number' ? res.rank : this.dailyLabRank;
+            this.trackEvent('daily_lab_result', {
               date: dailyKey,
               rank: typeof res.rank === 'number' ? res.rank : 0,
               score: this.score,
               height: this.stack.length,
-              mode: 'challenge',
+              mode: 'lab_daily',
             });
             void this.refreshDailySeedRank();
           }

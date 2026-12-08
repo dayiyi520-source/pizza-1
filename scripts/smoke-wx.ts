@@ -526,8 +526,11 @@ for (const p of profiles) {
   const officialDayA = new GameCore(adapter).getTodayLabRecipe('2026-01-01');
   const officialDayB = new GameCore(adapter).getTodayLabRecipe('2026-01-01');
   check(
-    officialDayA.code === officialDayB.code && officialCore.officialChallengeRecipes.some((r) => r.id === officialDayA.recipe.id),
-    '今日怪物理从官方精选池按日期确定性轮换',
+    officialDayA.code === officialDayB.code &&
+      createRequire(import.meta.url)('../src/engine/daily-recipes.json').some(
+        (r: { code: string }) => r.code === officialDayA.code,
+      ),
+    '今日怪物理从冻结 daily 码池按日期确定性轮换',
     `${officialDayA.recipe.name}/${officialDayA.code}`,
   );
   const officialPlayed = officialCore.playHotLabEntry(officialEntries[2]);
@@ -671,8 +674,28 @@ for (const p of profiles) {
   tapHub(187.5, 339); // 每日订单卡 CTA
   check(
     hubCore.state === 'DAILY_CHALLENGE',
-    '活动中心「查看今日一码」打开今日一码面板',
+    '活动中心「查看今日订单」打开每日订单面板',
     `${hubCore.state}/${hubCore.activeModeName}`,
+  );
+  // 每日订单不再被今日怪物理种子码拦截：种子 ok 时仍显示订单弹窗
+  hubCore.dailySeed = {
+    status: 'ok',
+    date: '2026-12-08',
+    code: 'PZ-CBIIBI',
+    expiry: 0,
+    name: '平衡厨房',
+    desc: '无风静盘',
+    message: '',
+  };
+  hubCore.openDailyChallenge();
+  hubRenderer.render();
+  const orderButtons = (hubRenderer.ui as unknown as {
+    buttons: Array<{ id: string }>;
+  }).buttons;
+  check(
+    orderButtons.some((b) => b.id === 'dc_start') &&
+      !orderButtons.some((b) => b.id === 'ds_start'),
+    '种子码加载后每日订单弹窗仍正常显示，不被今日怪物理抢占',
   );
   hubCore.closeDailyChallenge();
   hubCore.returnToTitle();
@@ -771,7 +794,7 @@ console.log('\n[1b] 返回主页清理残留');
 
   core.startStage(CAMPAIGN_STAGES[0]);
   core.openLeaderboard();
-  check(core.leaderboardTab === 'CLASSIC', '移除闯关分组后默认回到「经典」', core.leaderboardTab);
+  check(core.leaderboardTab === 'STAGE', '闯关模式打开风云榜默认选中「闯关」', core.leaderboardTab);
 
   core.openLeaderboard('CHALLENGE');
   check(core.leaderboardTab === 'CHALLENGE', '显式指定榜单页时保持指定值', core.leaderboardTab);
@@ -1417,10 +1440,11 @@ console.log('\n[4] 趣味工坊：今日怪物理局');
       labCore.isLabDailyRun === true &&
       labCore.activeModeName.startsWith('今日怪物理 · ') &&
       labCore.challengeTarget === null &&
-      labCore.getCurrentCloudCategory() === null &&
+      labCore.getCurrentCloudCategory() === 'CHALLENGE' &&
+      labCore.dailyLabRun === true &&
       labCore.labDaily.plays === prevDailyPlays + 1 &&
       labCore.dailyState.claimed === prevOrderClaimed,
-    'startTodayLabRecipe 正确开局、不设好友目标、不进云端分类且独立记录今日游玩次数',
+    'startTodayLabRecipe 正确开局、不设好友目标、接入今日榜且独立记录今日游玩次数',
     labCore.activeModeName,
   );
 
@@ -1436,8 +1460,8 @@ console.log('\n[4] 趣味工坊：今日怪物理局');
   check(
     labCore.state === 'GAME_OVER' &&
       labCore.leaderboard.length === beforeLeaderboardLen &&
-      cloudSubmitCalls === 0,
-    '今日怪物理局结算不写入本地三榜、不上报云端',
+      cloudSubmitCalls === 1,
+    '今日怪物理局结算不写入本地三榜、只上报今日榜',
     `lb=${labCore.leaderboard.length}, cloud=${cloudSubmitCalls}`,
   );
   check(
@@ -1722,13 +1746,50 @@ console.log('\n[6] 趣味工坊：热门挑战码榜单');
     JSON.stringify(dropEvent?.data),
   );
 
-  const seedIdxA = getDailySeedIndex('2026-12-08', 41);
-  const seedIdxB = getDailySeedIndex('2026-12-08', 41);
-  const seedIdxNext = getDailySeedIndex('2026-12-09', 41);
+  const dailyRecipes = createRequire(import.meta.url)(
+    '../wx/cloudfunctions/pizzaRank/daily-recipes.json',
+  ) as Array<{ code: string; name: string; desc: string; week?: string }>;
+  check(
+    dailyRecipes.length === 20 &&
+      dailyRecipes.every((r) => !r.week && /^PZ-[0-9A-Z]{6,9}$/.test(r.code)) &&
+      new Set(dailyRecipes.map((r) => r.code)).size === dailyRecipes.length &&
+      dailyRecipes.every((r) => new GameCore(adapter).decodeChallengeCode(r.code) !== null),
+    '冻结 daily 码池：20 条独立官方码、无 week 字段且全部可解析',
+    `${dailyRecipes.length} / ${new Set(dailyRecipes.map((r) => r.code)).size}`,
+  );
+  const seedIdxA = getDailySeedIndex('2026-12-08', dailyRecipes.length);
+  const seedIdxB = getDailySeedIndex('2026-12-08', dailyRecipes.length);
+  const seedIdxNext = getDailySeedIndex('2026-12-09', dailyRecipes.length);
   check(
     seedIdxA === seedIdxB && seedIdxA !== seedIdxNext,
     '每日种子码同一天确定、跨日切换',
     `${seedIdxA}/${seedIdxB}/${seedIdxNext}`,
+  );
+  const fsMod = createRequire(import.meta.url)('node:fs') as {
+    readFileSync: (p: string, enc: string) => string;
+  };
+  const cloudIndexSrc = fsMod.readFileSync(
+    'wx/cloudfunctions/pizzaRank/index.js',
+    'utf8',
+  );
+  check(
+    /const DAILY_RECIPES = require\('\.\/daily-recipes\.json'\)/.test(cloudIndexSrc) &&
+      /getDailySeedRecipe\(date, DAILY_RECIPES\)/.test(cloudIndexSrc) &&
+      !/getDailySeedRecipe\(date, OFFICIAL_RECIPES\)/.test(cloudIndexSrc),
+    '云函数今日怪物理只读冻结 daily 码池，不复用会同步的 official-recipes',
+  );
+  const cloudDailySeed = createRequire(import.meta.url)(
+    '../wx/cloudfunctions/pizzaRank/dailySeed.js',
+  ) as {
+    getDailySeedRecipe: (dateKey: string, recipes: Array<{ code: string }>) => { code: string } | null;
+  };
+  check(
+    cloudDailySeed.getDailySeedRecipe('2026-12-08', dailyRecipes)?.code ===
+      dailyRecipes[seedIdxA]?.code &&
+      cloudDailySeed.getDailySeedRecipe('2026-12-09', dailyRecipes)?.code ===
+        dailyRecipes[seedIdxNext]?.code,
+    '云端每日种子映射与客户端 getDailySeedIndex 完全一致',
+    `${cloudDailySeed.getDailySeedRecipe('2026-12-08', dailyRecipes)?.code}`,
   );
 
   // 闯关道具：可用、污染标记只影响云端分数，星级/进度照常
@@ -1782,6 +1843,47 @@ console.log('\n[6] 趣味工坊：热门挑战码榜单');
   await Promise.resolve();
   const cleanPayload = cloudPayloads[cloudPayloads.length - 1];
   check(cleanPayload?.score === 567, '未用道具的闯关局行为不变');
+
+  const dailyCarry = new GameCore(adapter);
+  dailyCarry.dailySeed = {
+    status: 'ok',
+    date: '2026-12-08',
+    code: dailyRecipes[0].code,
+    expiry: Date.now() + 60_000,
+    name: dailyRecipes[0].name,
+    desc: dailyRecipes[0].desc,
+    message: '',
+  };
+  dailyCarry.startTodayLabRecipe();
+  check(
+    dailyCarry.dailyLabRun === true &&
+      dailyCarry.isLabDailyRun === true &&
+      dailyCarry.activeModeName.startsWith('今日怪物理 · '),
+    '今日怪物理开局标记生效',
+  );
+  dailyCarry.restartCurrentGame();
+  check(dailyCarry.dailyLabRun === true, '今日怪物理「再来一局」保留标记');
+  dailyCarry.startClassicGame();
+  check(dailyCarry.dailyLabRun === false, '切到经典冲分清理今日怪物理标记');
+  dailyCarry.startStage(CAMPAIGN_STAGES[0]);
+  check(dailyCarry.dailyLabRun === false, '切到闯关清理今日怪物理标记');
+  dailyCarry.startTodayLabRecipe();
+  dailyCarry.startChallengeGame(
+    dailyCarry.decodeChallengeCode(dailyRecipes[1].code)!,
+    `回敬挑战 · ${dailyRecipes[1].name}`,
+    dailyRecipes[1].code,
+    false,
+  );
+  check(dailyCarry.dailyLabRun === false, '切到普通挑战码清理今日怪物理标记');
+  dailyCarry.score = 456;
+  (dailyCarry as unknown as { submitCloudScore(): void }).submitCloudScore();
+  await Promise.resolve();
+  const carryPayload = cloudPayloads[cloudPayloads.length - 1];
+  check(
+    carryPayload?.category === 'CHALLENGE' && carryPayload?.dailyKey === undefined,
+    '今日怪物理后开普通挑战不会把成绩写进今日榜',
+    JSON.stringify(carryPayload),
+  );
   (adapter as unknown as { cloudSubmitScore: typeof originalSubmit }).cloudSubmitScore = originalSubmit;
   (adapter as unknown as { cloudLeaderboardEnabled: typeof originalEnabled }).cloudLeaderboardEnabled = originalEnabled;
 
@@ -1950,7 +2052,7 @@ console.log('\n[7] 每周主题挑战 + 周榜');
   weeklyCore.openLeaderboard('WEEKLY');
   const renderer = new GameRenderer(adapter, weeklyCore, new ResourceManager(adapter));
   renderer.render();
-  check(weeklyCore.leaderboardTab === 'WEEKLY', '榜单第 4 Tab「本周」渲染正常无异常');
+  check(weeklyCore.leaderboardTab === 'WEEKLY', '榜单第 5 Tab「本周」渲染正常无异常');
 
   // 7.4 云函数 pizzaRank WEEKLY 逻辑验证：weekKey 校验、跨周隔离、不混入三榜
   const req = createRequire(import.meta.url);
