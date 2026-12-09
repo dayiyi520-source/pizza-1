@@ -3596,6 +3596,31 @@ export class GameCore {
     return null;
   }
 
+  /**
+   * 结算卡底部提示条的两行文案（渲染层只消费，便于单测守住口径）。
+   * 玩家配方没有真实名字（云端兜底「趣味配方」），因此只用「独家配方作者：ALIAS」表述。
+   */
+  public getResultBottomTipLines(): string[] {
+    const kind = this.getResultBottomTip();
+    if (kind === 'first_day') {
+      return ['明早 0 点有今日订单', '首单通关送 2 个护盾 · 明天见'];
+    }
+    if (kind === 'lab_author' && this.activeLabEntry) {
+      const author = (this.activeLabEntry.alias || '').toUpperCase() || '匿名主厨';
+      const playsPart = this.activeLabEntry.plays > 0 ? `${this.activeLabEntry.plays} 人挑战` : '';
+      const bestPart =
+        this.activeLabEntry.bestHeight > 0 ? `最高 ${this.activeLabEntry.bestHeight} 层` : '';
+      return [
+        `独家配方作者：${author}`,
+        [playsPart, bestPart, '去工坊看 TA 更多配方'].filter(Boolean).join(' · '),
+      ];
+    }
+    if (kind === 'lab_daily') {
+      return ['想自己调一张配方？', '去趣味工坊 → 独家配方'];
+    }
+    return [];
+  }
+
   public claimDailyChallengeReward(): BoosterType | null {
     this.ensureDailyStateDate();
     if (this.dailyState.claimed) return null;

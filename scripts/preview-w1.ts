@@ -153,7 +153,8 @@ authorCore.startChallengeGame(
 (authorCore as unknown as { isHotLabChallenge: boolean }).isHotLabChallenge = true;
 authorCore.activeLabEntry = {
   code: 'PZ-EIFIBTBI2J',
-  name: '反手风车',
+  // 玩家配方没有真实名字，云端兜底为「趣味配方」——底部条不应展示它。
+  name: '趣味配方',
   alias: 'EIFIBT',
   plays: 10,
   bestHeight: 19,

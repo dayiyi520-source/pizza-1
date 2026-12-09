@@ -1660,6 +1660,22 @@ console.log('\n[6] 趣味工坊：热门挑战码榜单');
     '玩他人配方结算时底部提示为「作者引导」',
     String(hotCore.getResultBottomTip()),
   );
+  const authorLines = hotCore.getResultBottomTipLines();
+  check(
+    authorLines[0] === `独家配方作者：${firstEntry.alias.toUpperCase()}`,
+    '作者引导首行是「独家配方作者：ALIAS」',
+    authorLines[0],
+  );
+  check(
+    !authorLines.join('').includes('趣味配方'),
+    '作者引导不展示玩家配方的兜底名「趣味配方」',
+    authorLines.join(' / '),
+  );
+  check(
+    authorLines[1].includes('人挑战') && authorLines[1].includes('去工坊看 TA 更多配方'),
+    '作者引导次行含挑战人数与工坊引导',
+    authorLines[1],
+  );
   (hotCore as unknown as { isFirstRun: boolean }).isFirstRun = true;
   check(
     hotCore.getResultBottomTip() === 'first_day',

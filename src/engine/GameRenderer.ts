@@ -6144,21 +6144,7 @@ export class GameRenderer {
       ctx.lineWidth = 1;
       ctx.strokeStyle = 'rgba(253, 224, 71, 0.4)';
       ctx.stroke();
-      const labEntry = this.core.activeLabEntry;
-      let tipLines: string[];
-      if (bottomTip === 'first_day') {
-        tipLines = ['明早 0 点有今日订单', '首单通关送 2 个护盾 · 明天见'];
-      } else if (bottomTip === 'lab_author' && labEntry) {
-        const author = (labEntry.alias || '').toUpperCase() || '匿名主厨';
-        const playsPart = labEntry.plays > 0 ? `${labEntry.plays} 人挑战` : '';
-        const bestPart = labEntry.bestHeight > 0 ? `最高 ${labEntry.bestHeight} 层` : '';
-        tipLines = [
-          `这张「${labEntry.name}」是 ${author} 做的`,
-          [playsPart, bestPart, '去工坊看 TA 更多配方'].filter(Boolean).join(' · '),
-        ];
-      } else {
-        tipLines = ['想自己调一张配方？', '去趣味工坊 → 独家配方'];
-      }
+      const tipLines = this.core.getResultBottomTipLines();
       drawFittedText(
         ctx,
         tipLines[0],
