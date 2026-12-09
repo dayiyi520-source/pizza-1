@@ -887,6 +887,12 @@ export class GameCore {
   public isTestingLabChallenge = false;
   /** 从热门配方列表进入的挑战，结算回厨艺大赛。 */
   public isHotLabChallenge = false;
+  /**
+   * 本局所玩热门配方的来源信息（作者/游玩数/最高层），仅「玩别人配方」时有值。
+   * 用于结算页做作者引导：告诉玩家这张配方是谁做的、多少人栽在这。
+   */
+  public activeLabEntry: { code: string; name: string; alias: string; plays: number; bestHeight: number } | null =
+    null;
   public labVerifiedCode: string | null = null;
   public remixOfCode: string | null = null;
   public remixSourceName = '';
@@ -2717,6 +2723,7 @@ export class GameCore {
     const keepOriginalTarget = this.challengeOriginalTarget;
     const keepDailyLabRun = this.dailyLabRun;
     const keepDailyLabDate = this.dailyLabDate;
+    const keepLabEntry = this.activeLabEntry;
     this.ensureDailyBoosterGift();
     if (this.isLabDailyRun) {
       this.ensureLabDailyDate();
@@ -2735,6 +2742,7 @@ export class GameCore {
     this.challengeOriginalTarget = keepOriginalTarget;
     this.dailyLabRun = keepDailyLabRun;
     this.dailyLabDate = keepDailyLabDate;
+    this.activeLabEntry = keepLabEntry;
     if (this.runSeedKey) {
       this.resetSeededRng();
     } else {
@@ -3106,6 +3114,14 @@ export class GameCore {
     this.customConfig = { ...decoded };
     this.startChallengeGame(decoded, entry.name || '热门配方', entry.code, false);
     this.isHotLabChallenge = true;
+    // 保留来源信息：结算页据此显示「这张配方是谁做的、多少人挑战、最高几层」。
+    this.activeLabEntry = {
+      code: entry.code,
+      name: entry.name || '热门配方',
+      alias: entry.alias || '',
+      plays: (entry.plays || 0) + 1,
+      bestHeight: entry.bestHeight || 0,
+    };
     this.challengeTarget = null;
     this.challengeOpponentAlias = '';
     this.challengeOriginalTarget = 0;
@@ -3571,8 +3587,10 @@ export class GameCore {
    * 结算卡底部提示条类型：首日预告 或 今日怪物理的工坊引导，二者共用同一位置、互斥显示。
    * 首日预告优先（新玩家首局若直接玩今日怪物理，也先看预告）。
    */
-  public getResultBottomTip(): 'first_day' | 'lab_daily' | null {
+  public getResultBottomTip(): 'first_day' | 'lab_author' | 'lab_daily' | null {
     if (this.isFirstRun) return 'first_day';
+    // 玩他人配方：引导看作者的其他作品，信息量最大，优先于泛化的工坊入口。
+    if (this.activeLabEntry && this.isHotLabChallenge) return 'lab_author';
     // 今日怪物理结算常驻显示工坊引导，不设层数门槛。
     if (this.isLabDailyRun) return 'lab_daily';
     return null;
@@ -4014,6 +4032,8 @@ export class GameCore {
     // 今日怪物理仅在本局有效；重试由 restartCurrentGame 的 keep/restore 保留。
     this.dailyLabRun = false;
     this.dailyLabDate = '';
+    // 作者来源只属于「玩别人配方」这一局；重试由 restartCurrentGame 的 keep/restore 保留。
+    this.activeLabEntry = null;
     this.preRunLoadoutOpen = false;
     // 闯关与无尽都允许带入道具作为消耗口；每样最多 2 个。
     this.runBoosters = {

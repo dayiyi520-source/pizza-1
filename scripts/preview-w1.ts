@@ -141,3 +141,40 @@ const labName = 'w1-lab-daily-tip-320.png';
 fs.writeFileSync(path.join(OUT, labName), await mainCanvas.toBuffer('png'));
 console.log(`\n  ✓ ${labName}`);
 console.log('  底部提示类型 =', labCore.getResultBottomTip());
+
+// --- 4) 玩他人配方的结算：作者引导条 ---
+const authorCore = new GameCore(adapter);
+authorCore.startChallengeGame(
+  authorCore.decodeChallengeCode('PZ-EIFIBTBI2J') ?? authorCore.activeConfig,
+  '反手风车',
+  'PZ-EIFIBTBI2J',
+  false,
+);
+(authorCore as unknown as { isHotLabChallenge: boolean }).isHotLabChallenge = true;
+authorCore.activeLabEntry = {
+  code: 'PZ-EIFIBTBI2J',
+  name: '反手风车',
+  alias: 'EIFIBT',
+  plays: 10,
+  bestHeight: 19,
+};
+authorCore.confirmPreRunLoadout();
+authorCore.stack = Array.from({ length: 9 }, (_, i): StackedPizza => {
+  const flavor = PIZZA_FLAVORS[i % PIZZA_FLAVORS.length];
+  return {
+    id: i + 1, flavorIndex: i % PIZZA_FLAVORS.length,
+    localOffset: Math.sin(i * 0.7) * 3, localY: 508 - i * 18,
+    width: flavor.width, mass: flavor.mass, isPerfect: i % 3 !== 0,
+    squash: 0.16, squashVel: 0, localTilt: 0, localTiltVel: 0, targetTilt: 0,
+    fallX: 0, fallY: 0, fallVx: 0, fallVy: 0, fallRot: 0, fallVRot: 0,
+  };
+});
+authorCore.score = 640;
+(authorCore as unknown as { isFirstRun: boolean }).isFirstRun = false;
+(authorCore as unknown as { finishGameOver(reason?: string): void }).finishGameOver();
+const authorRenderer = new GameRenderer(adapter, authorCore, resources);
+authorRenderer.render();
+const authorName = 'w1-lab-author-tip-320.png';
+fs.writeFileSync(path.join(OUT, authorName), await mainCanvas.toBuffer('png'));
+console.log(`\n  ✓ ${authorName}`);
+console.log('  底部提示类型 =', authorCore.getResultBottomTip());

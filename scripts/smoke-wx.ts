@@ -1644,6 +1644,32 @@ console.log('\n[6] 趣味工坊：热门挑战码榜单');
     `plays=${playedDisplay?.plays}`,
   );
 
+  // 玩别人配方时保留来源信息（作者/游玩数/最高层），供结算页做作者引导
+  const src = hotCore.activeLabEntry;
+  check(
+    src !== null &&
+      src.code === firstEntry.code &&
+      src.alias === firstEntry.alias &&
+      src.plays === 1,
+    '玩热门配方时记录作者来源（alias/plays）',
+    JSON.stringify(src),
+  );
+  (hotCore as unknown as { isFirstRun: boolean }).isFirstRun = false;
+  check(
+    hotCore.getResultBottomTip() === 'lab_author',
+    '玩他人配方结算时底部提示为「作者引导」',
+    String(hotCore.getResultBottomTip()),
+  );
+  (hotCore as unknown as { isFirstRun: boolean }).isFirstRun = true;
+  check(
+    hotCore.getResultBottomTip() === 'first_day',
+    '首局优先于作者引导（新玩家先看首日预告）',
+    String(hotCore.getResultBottomTip()),
+  );
+  (hotCore as unknown as { isFirstRun: boolean }).isFirstRun = false;
+  hotCore.startClassicGame();
+  check(hotCore.activeLabEntry === null, '切到经典冲分清理作者来源');
+
   // 工坊双 Tab：配方创作 / 挑战码广场
   const labTabCore = new GameCore(adapter);
   labTabCore.openLab();
