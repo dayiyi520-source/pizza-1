@@ -124,6 +124,11 @@ export interface ScoreCardData {
   challengeOpponent?: string;
   titleColor?: string;
   stars?: number;
+  /**
+   * 主线闯关局：达到层数即通关，不是「冲纪录失败」。
+   * 这类成绩卡必须用原始文案，不能套情绪话术（会说成「差 N 层封神」这种错话）。
+   */
+  isStageRun?: boolean;
   chefNumber?: number;
   chefDays?: number;
   clearedStages?: number;
@@ -788,10 +793,13 @@ export class PlatformAdapter implements IPlatformAdapter {
             ? `和${opponent ? ` ${opponent} ` : '好友'}${targetPart}打平！`
             : '';
     // 标题走文案池：作者轨（玩他人配方）/ 情绪轨（自己的成绩）。
-    // 有好友胜负时不套情绪文案（goal 是好友纪录，会算出「差 N 层到 X 层」这种错话），
-    // 只保留胜负前缀 + 层数，竞技信息优先。
+    // 主线闯关「达到层数即通关」，套情绪文案会说成「差 N 层封神」这种错话 → 保留原始文案。
+    // 有好友胜负时不套情绪文案（goal 是好友纪录，会算出「差 N 层到 X 层」这种错话），只保留胜负前缀 + 层数。
     let title: string;
-    if (challengePrefix) {
+    if (card.isStageRun) {
+      this.lastShareCopy = null;
+      title = `我在《再来一块披萨》叠了 ${Math.max(0, Math.floor(card.height))} 层，拿下 ${Math.max(0, Math.floor(card.score))} 分！来挑战？`;
+    } else if (challengePrefix) {
       this.lastShareCopy = null;
       title = `${challengePrefix}我 ${Math.max(0, Math.floor(card.height))} 层，拿下 ${Math.max(0, Math.floor(card.score))} 分`;
     } else {

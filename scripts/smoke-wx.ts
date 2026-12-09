@@ -1116,6 +1116,33 @@ console.log('\n[2] 挑战码分享 / 成绩卡 / 深链启动');
   });
   const cardShared = shared as { title?: string; query?: string; imageUrl?: string } | null;
   check(cardOk && cardShared?.imageUrl === 'wxfile://pizza-score-card.png', '成绩卡生成 5:4 分享图');
+
+  // 主线关卡：达到层数即通关，套情绪文案会说「差 N 层封神」这种错话，必须保留原始文案。
+  const stageCardOk = await adapter.shareScoreCard({
+    score: 776,
+    height: 8,
+    maxCombo: 3,
+    accuracyPct: 38,
+    modeName: '主厨闯关',
+    isNewBest: false,
+    bestScore: 2708,
+    alias: 'U1YQ',
+    challengeCode: 'STAGE-7',
+    stars: 3,
+    isStageRun: true,
+  });
+  const stageShared = shared as { title?: string; query?: string } | null;
+  check(
+    stageCardOk &&
+      stageShared?.title === '我在《再来一块披萨》叠了 8 层，拿下 776 分！来挑战？',
+    '主线闯关成绩卡保持原始文案，不套分享话术池',
+    String(stageShared?.title),
+  );
+  check(
+    !String(stageShared?.title).includes('封神') && !String(stageShared?.title).includes('塌'),
+    '主线成绩卡不出现「封神/塌」等失败语气（关卡是达到层数即通关）',
+    String(stageShared?.title),
+  );
   check(
     Boolean(
       cardShared?.title?.includes('21') &&

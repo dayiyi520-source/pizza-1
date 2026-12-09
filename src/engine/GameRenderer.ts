@@ -6220,6 +6220,8 @@ export class GameRenderer {
       totalFlavors: PIZZA_FLAVORS.length,
       // 按对局来源携带模式码：无尽/闯关的好友进入无尽，趣味进入同参数挑战
       challengeCode: this.core.getShareCardCode(),
+      // 主线闯关达到层数即通关，分享标题须用原始文案，不套情绪话术。
+      isStageRun: this.core.activeStage !== null,
     };
   }
 
