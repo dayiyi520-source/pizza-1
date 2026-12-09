@@ -52,10 +52,15 @@ interface AuthorCopyDef {
 /** 情绪型：结算页「挑战好友」，标题只讲层数和情绪，不提码 */
 const EMOTION_COPIES: CopyDef[] = [
   // 可惜 / 遗憾 —— 制造未完成感，对次日回访最有价值
+  // 「差 N 层」只在有真实目标（好友挑战）时才成立；无目标模式用下面的通用遗憾文案。
   { id: 'regret_01', type: 'regret', title: (h, g) => `第 ${h} 层塌的，就差 ${g - h} 层封神` },
   { id: 'regret_02', type: 'regret', title: (h, g) => `差 ${g - h} 层到 ${g} 层，我今晚睡不着了` },
   { id: 'regret_03', type: 'regret', title: (h) => `叠到第 ${h} 层，披萨先投降了` },
   { id: 'regret_04', type: 'regret', title: (h) => `就差一点点，这塔偏偏在 ${h} 层塌了` },
+  // 无目标专用（无尽/今日怪物理/周主题）：只说层数与情绪，绝不编造目标层数
+  { id: 'regret_05', type: 'regret', title: (h) => `第 ${h} 层，手一抖全没了` },
+  { id: 'regret_06', type: 'regret', title: (h) => `叠到第 ${h} 层，功亏一篑` },
+  { id: 'regret_07', type: 'regret', title: (h) => `明明还能再往上，偏偏 ${h} 层塌了` },
   // 俏皮
   { id: 'playful_01', type: 'playful', title: (h) => `第 ${h} 层，它塌了，我饿了` },
   { id: 'playful_02', type: 'playful', title: (h) => `叠到第 ${h} 层，披萨塔比我先下班` },
@@ -127,10 +132,16 @@ export function pickShareCopy(
     return { id: safe.id, type: safe.type, title: safe.title(ctx) };
   }
   const g = goal > h ? Math.floor(goal) : h + 3;
+  const hasGoal = goal > h;
   const pool = kind === 'recipe' ? RECIPE_COPIES : EMOTION_COPIES;
-  // 只在「可惜/俏皮」两类里轮换，保证 A/B 可按类型归因；其余类型保留给后续实验
+  // 只在「可惜/俏皮」两类里轮换，保证 A/B 可按类型归因；其余类型保留给后续实验。
+  // 无真实目标时剔除「差 N 层到 X 层」两条，避免凭空编造目标层数。
   const active = kind === 'emotion'
-    ? pool.filter((c) => c.type === 'regret' || c.type === 'playful')
+    ? pool.filter(
+        (c) =>
+          (c.type === 'regret' || c.type === 'playful') &&
+          (hasGoal || (c.id !== 'regret_01' && c.id !== 'regret_02')),
+      )
     : pool;
   const def = active[((seq % active.length) + active.length) % active.length];
   return { id: def.id, type: def.type, title: def.title(h, g) };

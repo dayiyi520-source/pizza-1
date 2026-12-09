@@ -2766,6 +2766,32 @@ console.log('\n[7] 每周主题挑战 + 周榜');
     emotionCopy.title,
   );
 
+  // 无目标层数的模式（无尽/今日怪物理/周主题）：绝不能编造「差 N 层到 X 层」这种假目标。
+  const noGoalCopies = Array.from({ length: 12 }, (_, i) => pickShareCopy('emotion', 12, 0, i));
+  check(
+    noGoalCopies.every((c) => !c.title.includes('封神') && !c.title.includes('层到')),
+    '无目标层数时不产出「差 N 层封神/到 X 层」等编造目标的文案',
+    noGoalCopies.map((c) => c.title).join(' | '),
+  );
+  const noGoalIds = new Set(noGoalCopies.map((c) => c.id));
+  check(
+    noGoalIds.size >= 4 && noGoalCopies.every((c) => c.type === 'regret' || c.type === 'playful'),
+    '无目标时仍有多种文案轮换，不会退化到单一条',
+    [...noGoalIds].join(','),
+  );
+  // 有真实目标（好友挑战）时，仍允许「差 N 层到 X 层」写法，且数字必须来自真实目标。
+  const goalCopies = Array.from({ length: 8 }, (_, i) => pickShareCopy('emotion', 12, 15, i));
+  check(
+    goalCopies.some((c) => c.title.includes('15')),
+    '有真实目标时保留「差 N 层到 X 层」写法且数字取自真实目标',
+    goalCopies.map((c) => c.title).join(' | '),
+  );
+  check(
+    goalCopies.filter((c) => c.title.includes('层到')).every((c) => c.title.includes('15')),
+    '有目标时不会出现目标以外的层数',
+    goalCopies.map((c) => c.title).join(' | '),
+  );
+
   // 方案 C：首单必给 2 护盾，非首单随机 ×1
   adapter.saveData('pizza_tower_daily_state_v1', '');
   harness.analytics.length = 0;
