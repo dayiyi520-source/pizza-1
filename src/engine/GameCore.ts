@@ -357,6 +357,7 @@ const STORAGE_LAB_DAILY_KEY = 'pizza_tower_lab_daily_v1';
 const STORAGE_WEEKLY_KEY = 'pizza_tower_weekly_v1';
 const STORAGE_STORY_KEY = 'pizza_tower_story_v1';
 const STORAGE_SIGNIN_KEY = 'pizza_tower_signin_v1';
+const STORAGE_FIRST_RUN_KEY = 'pizza_tower_first_run_v1';
 
 /** 云端榜单在内存中的统一缓存时长：开榜/切 Tab 60 秒内复用，避免每次请求云函数。 */
 const CLOUD_RANK_CACHE_TTL_MS = 60_000;
@@ -1020,6 +1021,10 @@ export class GameCore {
   public magnetPerfectPending = false;
   /** 本局每种道具是否已看过广告补 1 个。 */
   public runBoosterAdClaims: BoosterInventory = { shield: 0, honey: 0, glaze: 0, magnet: 0 };
+  /** 本轮是否已用一次广告补齐四种道具。 */
+  public runBoosterBundleClaim = false;
+  /** 主线折叠道具抽屉。 */
+  public stageBoosterDrawerOpen = false;
   /** 非闯关开局前的本局补给面板。 */
   public preRunLoadoutOpen = false;
   public revivedThisRun = false;
@@ -1056,6 +1061,14 @@ export class GameCore {
   /** 入驻序号与首次加入时间戳（用于战绩卡主厨编号与厨龄）。 */
   public chefNumber = 1;
   public chefJoinedAt = Date.now();
+  /** 本局是否为玩家首局（W1 留存改造：首局必给 near-miss 提示）。 */
+  public isFirstRun = false;
+  /** 首局结算时的「差 X 层」提示文案，仅首局填充。 */
+  public firstRunNearMissText = '';
+  /** 首局预告是否已埋点：首局看广告复活会二次结算，避免重复计数。 */
+  public firstDayPreviewShown = false;
+  /** 最近一次订单领奖是否为生涯首单（用于领奖 toast 文案，避免写死「随机×1」）。 */
+  public lastOrderClaimWasFirst = false;
   /** 今日订单签到领奖与连续完成状态 */
   public dailyState = { date: '', claimed: false, streakDays: 1, lastCompletedDate: '' };
   /** 本局每日挑战固定信息：跨天结算仍按开局那天的目标判定，不被新一天主题覆盖。 */
@@ -2297,6 +2310,10 @@ export class GameCore {
       this.activeStage?.targetHeight ??
       (mode === 'daily' ? this.dailyRun?.targetHeight ?? 0 : this.challengeTarget?.height ?? 0);
     const boosters = Object.values(this.runBoosters).reduce((a, b) => a + b, 0);
+    // 首局判定：本地没有「首局已结算」标记时，本局为首局。
+    this.isFirstRun = !this.platform.loadData(STORAGE_FIRST_RUN_KEY);
+    this.firstRunNearMissText = '';
+    this.firstDayPreviewShown = false;
     this.analyticsRun = {
       id: `${Date.now()}_${++this.analyticsSeq}`,
       mode,
@@ -2312,6 +2329,7 @@ export class GameCore {
       target_height: targetHeight,
       boosters,
       seed: this.runSeed,
+      is_first_run: this.isFirstRun ? 1 : 0,
       ...extra,
     });
     if (mode === 'stage' && this.activeStage) {
@@ -3545,12 +3563,22 @@ export class GameCore {
     this.beginAnalyticsRun('daily', { target_height: info.targetHeight });
   }
 
+  /** 生涯是否尚未完成过任何订单（首单将固定发放 2 个护盾）。 */
+  public isFirstOrderPending(): boolean {
+    return !this.dailyState.lastCompletedDate;
+  }
+
   public claimDailyChallengeReward(): BoosterType | null {
     this.ensureDailyStateDate();
     if (this.dailyState.claimed) return null;
+    // 方案 C：生涯首次完成订单必给 2 个护盾（确定性钩子，兑现首局预告）；
+    // 其余订单保持四选一随机 ×1。lastCompletedDate 是生涯级字段，跨天不清空。
+    const isFirstOrder = !this.dailyState.lastCompletedDate;
+    this.lastOrderClaimWasFirst = isFirstOrder;
     const types: BoosterType[] = ['shield', 'honey', 'glaze', 'magnet'];
-    const chosen = types[Math.floor(Math.random() * types.length)];
-    this.boosters[chosen] = Math.min(MAX_BOOSTER_STOCK, this.boosters[chosen] + 1);
+    const chosen: BoosterType = isFirstOrder ? 'shield' : types[Math.floor(Math.random() * types.length)];
+    const amount = isFirstOrder ? 2 : 1;
+    this.boosters[chosen] = Math.min(MAX_BOOSTER_STOCK, this.boosters[chosen] + amount);
     this.saveBoosters();
 
     // 连续天数：上次完成是昨天则 +1，断签则从 1 重新开始
@@ -3566,6 +3594,8 @@ export class GameCore {
     this.platform.saveData(STORAGE_DAILY_STATE_KEY, JSON.stringify(this.dailyState));
     this.trackEvent('daily_order_claim', {
       item: chosen,
+      amount,
+      first_order: isFirstOrder ? 1 : 0,
       streak: this.dailyState.streakDays,
     });
     return chosen;
@@ -3685,10 +3715,10 @@ export class GameCore {
     }
     this.runBoosters[type] = Math.min(2, this.runBoosters[type] + 1);
     this.runBoosterAdClaims[type] = 1;
-    this.runScoreTainted = true;
+    this.runScoreTainted = this.activeStage !== null;
     this.platform.playSound('victory');
     this.showToast(
-      `本局补给：${type === 'shield' ? '稳塔护盾' : type === 'honey' ? '双倍蜂蜜' : type === 'glaze' ? '糖霜环' : '精准磁吸'} ×1 · 本局分数不计入排行榜`,
+      `本局补给：${type === 'shield' ? '稳塔护盾' : type === 'honey' ? '双倍蜂蜜' : type === 'glaze' ? '糖霜环' : '精准磁吸'} ×1${this.runScoreTainted ? ' · 本局分数不计入排行榜' : ''}`,
       2.8,
     );
     return true;
@@ -3714,21 +3744,74 @@ export class GameCore {
     }
   }
 
+  public openStageBoosterDrawer(): void {
+    if (!this.activeStage || this.state !== 'PLAYING' || this.isCollapsing) return;
+    this.stageBoosterDrawerOpen = true;
+    this.platform.playSound('click');
+  }
+
+  public closeStageBoosterDrawer(): void {
+    this.stageBoosterDrawerOpen = false;
+  }
+
+  /** 一次广告补齐四种道具各 1 个；每局限一次，减少连看广告。 */
+  public async watchAdForBoosterBundle(): Promise<boolean> {
+    if (this.state !== 'PLAYING' || this.isAdBusy) return false;
+    if (this.runBoosterBundleClaim) {
+      this.showToast('本局补给广告已经用过了');
+      return false;
+    }
+    const types: BoosterType[] = ['shield', 'honey', 'glaze', 'magnet'];
+    if (types.every((type) => this.runBoosters[type] >= 2)) {
+      this.showToast('本局四种道具都已带满');
+      return false;
+    }
+    this.isAdBusy = true;
+    this.trackEvent('ad_request', {
+      placement: 'booster_bundle',
+      mode: this.getCurrentAnalyticsMode(),
+      type: 'bundle',
+    });
+    const result = await this.platform.showRewardedAd(
+      'booster_bundle',
+      '看广告补齐四种道具 · 各 +1',
+    );
+    this.isAdBusy = false;
+    this.trackAdResult('booster_bundle', result, 'bundle');
+    if (result !== 'rewarded') {
+      this.showAdFailureToast(result);
+      return false;
+    }
+    for (const type of types) {
+      this.runBoosters[type] = Math.min(2, this.runBoosters[type] + 1);
+      this.runBoosterAdClaims[type] = 1;
+    }
+    this.runBoosterBundleClaim = true;
+    this.runScoreTainted = this.activeStage !== null;
+    this.platform.playSound('victory');
+    this.showToast(`四种道具各 +1${this.runScoreTainted ? ' · 本局分数不计入排行榜' : ''}`, 3.0);
+    this.trackEvent('booster_bundle_claim', {
+      stage_id: this.activeStage?.id ?? 0,
+      tainted: this.runScoreTainted ? 1 : 0,
+    });
+    return true;
+  }
+
   public useRunBooster(type: BoosterType): void {
-    // 闯关与无尽都可使用；使用后本局分数不计入排行榜，但星级/进度照常。
+    // 闯关与无尽都可使用；仅闯关局使用道具会标记排行榜污染。
     if (this.state !== 'PLAYING' || this.isCollapsing || this.isAdBusy) return;
     if (this.runBoosters[type] <= 0) {
-      if (this.runBoosterAdClaims[type] < 1) {
-        void this.watchAdForRunBooster(type);
+      if (!this.runBoosterBundleClaim) {
+        void this.watchAdForBoosterBundle();
       } else {
         this.platform.playSound('wobble');
-        this.showToast('本局该道具已用完，且本局广告补给已用过');
+        this.showToast('本局该道具已用完，且补给广告已经用过');
       }
       return;
     }
 
     this.runBoosters[type] -= 1;
-    this.runScoreTainted = true;
+    this.runScoreTainted = this.activeStage !== null;
     if (this.boosters[type] > 0) {
       this.boosters[type] -= 1;
       this.saveBoosters();
@@ -3751,27 +3834,27 @@ export class GameCore {
       this.platform.playSound('anchor');
       this.spawnRing(cx, topY, 128, '#67E8F9', 4.5);
       this.spawnBurst(cx, topY, '#67E8F9', 16, 'star');
-      this.showToast('道具稳塔护盾已激活（8秒防倾倒） · 本局分数不计入排行榜', 2.8);
+      this.showToast(`道具稳塔护盾已激活（8秒防倾倒）${this.runScoreTainted ? ' · 本局分数不计入排行榜' : ''}`, 2.8);
     } else if (type === 'honey') {
       this.honeyBoostDrops += 5;
       this.platform.playSound('special');
       this.spawnRing(cx, topY, 110, '#FDE047', 4.0);
       this.spawnBurst(cx, topY, '#FDE047', 16, 'star');
-      this.showToast(`道具双倍蜂蜜激活！接下来 ${this.honeyBoostDrops} 次得分 ×2 · 本局分数不计入排行榜`, 2.8);
+      this.showToast(`道具双倍蜂蜜激活！接下来 ${this.honeyBoostDrops} 次得分 ×2${this.runScoreTainted ? ' · 本局分数不计入排行榜' : ''}`, 2.8);
     } else if (type === 'glaze') {
       // 糖霜环道具：独立于自然糖霜环，接下来连续出现 3 次（含当前立即召唤的第 1 次）
       this.glazeBoostRemaining += 3;
       this.glazeBoostRemaining = Math.max(0, this.glazeBoostRemaining - 1);
       this.spawnBoosterGlazeRing(4.6);
       this.platform.playSound('glaze');
-      this.showToast('道具金色糖霜环已激活！接下来连续出现 3 次 · 本局分数不计入排行榜', 2.8);
+      this.showToast(`道具金色糖霜环已激活！接下来连续出现 3 次${this.runScoreTainted ? ' · 本局分数不计入排行榜' : ''}`, 2.8);
     } else if (type === 'magnet') {
       this.magnetDropsRemaining += 3;
       this.magnetPerfectPending = true;
       this.platform.playSound('special');
       this.spawnRing(cx, topY, 108, '#C084FC', 4.0);
       this.spawnBurst(cx, topY, '#E9D5FF', 14, 'star');
-      this.showToast(`精准磁吸已激活（${this.magnetDropsRemaining} 次吸附居中，首投必 Perfect） · 本局分数不计入排行榜`, 2.8);
+      this.showToast(`精准磁吸已激活（${this.magnetDropsRemaining} 次吸附居中，首投必 Perfect）${this.runScoreTainted ? ' · 本局分数不计入排行榜' : ''}`, 2.8);
     }
     this.trackEvent('booster_use', {
       stage_id: this.activeStage?.id ?? 0,
@@ -3915,6 +3998,8 @@ export class GameCore {
     this.magnetDropsRemaining = 0;
     this.magnetPerfectPending = false;
     this.runBoosterAdClaims = { shield: 0, honey: 0, glaze: 0, magnet: 0 };
+    this.runBoosterBundleClaim = false;
+    this.stageBoosterDrawerOpen = false;
     this.runScoreTainted = false;
     // 今日怪物理仅在本局有效；重试由 restartCurrentGame 的 keep/restore 保留。
     this.dailyLabRun = false;
@@ -4081,7 +4166,7 @@ export class GameCore {
       return;
     }
 
-    if (this.preRunLoadoutOpen) return;
+    if (this.preRunLoadoutOpen || this.stageBoosterDrawerOpen) return;
 
     if (this.state !== 'PAUSED' && this.state !== 'HOW_TO_PLAY' && this.state !== 'SUPPLY') {
       this.updateParticles(dt);
@@ -5502,6 +5587,7 @@ export class GameCore {
         if (res.ok) {
           if (dailyKey) {
             this.dailyLabRank = typeof res.rank === 'number' ? res.rank : this.dailyLabRank;
+            this.dailyLabTotal = typeof res.total === 'number' ? res.total : this.dailyLabTotal;
             this.trackEvent('daily_lab_result', {
               date: dailyKey,
               rank: typeof res.rank === 'number' ? res.rank : 0,
@@ -5509,7 +5595,7 @@ export class GameCore {
               height: this.stack.length,
               mode: 'lab_daily',
             });
-            void this.refreshDailySeedRank();
+            if (typeof res.rank !== 'number' || !res.total) void this.refreshDailySeedRank();
           }
           // 成绩变化后清掉对应分类缓存，确保下一次开榜看到新成绩
           delete this.cloudRankCache[category];
@@ -5601,7 +5687,12 @@ export class GameCore {
             glaze: '镜面糖衣',
             magnet: '磁吸引力',
           };
-          this.showToast(`🎉 今日订单达成！获得随机道具：${itemNames[item]} ×1`, 4.0);
+          this.showToast(
+            this.lastOrderClaimWasFirst
+              ? `🎉 首单达成！获得安全护盾 ×2`
+              : `🎉 今日订单达成！获得随机道具：${itemNames[item]} ×1`,
+            4.0,
+          );
         }
       }
     }
@@ -5613,6 +5704,28 @@ export class GameCore {
 
     if (this.score >= this.bestScore && this.score > 0) {
       this.platform.playSound('victory');
+    }
+    // W1 留存改造：首局必给「差 X 层」提示，并持久化首局已结算标记。
+    if (this.isFirstRun) {
+      const gap = Math.max(1, (this.analyticsRun?.targetHeight || 0) - this.stack.length);
+      this.firstRunNearMissText =
+        gap <= 5 ? `差 ${gap} 层就到目标了` : `再叠 ${Math.min(3, gap)} 层就有奖励`;
+      this.platform.saveData(STORAGE_FIRST_RUN_KEY, '1');
+      this.trackEvent('first_run_result', {
+        height: this.stack.length,
+        score: this.score,
+        gap,
+        mode: this.getCurrentAnalyticsMode(),
+      });
+      // W1 留存改造：首局结算展示「明早专属订单」预告，埋点用于验证次日回访归因。
+      if (!this.firstDayPreviewShown) {
+        this.firstDayPreviewShown = true;
+        this.trackEvent('first_day_preview_shown', {
+          height: this.stack.length,
+          mode: this.getCurrentAnalyticsMode(),
+          date: this.todayKey(),
+        });
+      }
     }
     this.reportAnalyticsGameOver();
     this.reportLabHeight();

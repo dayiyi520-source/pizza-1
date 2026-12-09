@@ -21,6 +21,7 @@ import {
   SoundOptions,
 } from './AudioEngine';
 import { AdPlacement, AdResult, AdService, InterstitialScene, WebAdHandler } from './AdService';
+import { pickShareCopy, ShareCopy } from './shareCopy';
 import { ANALYTICS_DEBUG, GAME_VERSION, WX_GAME_CLUB_OPENLINK } from './wxConfig';
 import {
   CloudLeaderboard,
@@ -163,6 +164,8 @@ export interface IPlatformAdapter {
   saveData(key: string, value: string): void;
   loadData(key: string): string | null;
   copyToClipboard(text: string): Promise<boolean>;
+  /** 最近一次分享选中的文案（供埋点归因）。 */
+  lastShareCopy: ShareCopy | null;
   /** 分享挑战码（微信端走 shareAppMessage，Web 端降级为复制链接）。 */
   shareChallenge(
     code: string,
@@ -170,6 +173,7 @@ export interface IPlatformAdapter {
     score?: number,
     alias?: string,
     targetHeight?: number,
+    copyKind?: 'emotion' | 'recipe',
   ): Promise<boolean>;
   /** 分享成绩卡（5:4 分享图 + 成绩标题，不带任何道具/复活奖励）。 */
   shareScoreCard(card: ScoreCardData): Promise<boolean>;
@@ -709,15 +713,22 @@ export class PlatformAdapter implements IPlatformAdapter {
     }
   }
 
+  /** 分享文案轮换计数：同一用户每次分享看到不同文案，且分布均匀。 */
+  private shareCopySeq = 0;
+  /** 最近一次分享选中的文案，供渲染层埋点归因。 */
+  public lastShareCopy: ShareCopy | null = null;
+
   public async shareChallenge(
     code: string,
     height?: number,
     score?: number,
     alias?: string,
     targetHeight?: number,
+    copyKind: 'emotion' | 'recipe' = 'emotion',
   ): Promise<boolean> {
-    const target = height && height > 0 ? `我叠了 ${height} 层` : '同一套物理参数';
-    const title = `我用 ${code} ${target}，你敢来比拼吗？`;
+    const copy = pickShareCopy(copyKind, height || 0, targetHeight || 0, this.shareCopySeq++);
+    this.lastShareCopy = copy;
+    const title = copy.title;
     const query = [
       `code=${encodeURIComponent(code)}`,
       height && height > 0 ? `h=${Math.max(0, Math.floor(height))}` : '',

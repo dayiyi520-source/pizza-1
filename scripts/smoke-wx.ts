@@ -1844,6 +1844,21 @@ console.log('\n[6] 趣味工坊：热门挑战码榜单');
   const cleanPayload = cloudPayloads[cloudPayloads.length - 1];
   check(cleanPayload?.score === 567, '未用道具的闯关局行为不变');
 
+  const endlessTainted = new GameCore(adapter);
+  endlessTainted.boosters = { shield: 1, honey: 1, glaze: 1, magnet: 1 };
+  endlessTainted.startClassicGame();
+  endlessTainted.confirmPreRunLoadout();
+  endlessTainted.score = 321;
+  endlessTainted.useRunBooster('shield');
+  (endlessTainted as unknown as { submitCloudScore(): void }).submitCloudScore();
+  await Promise.resolve();
+  const endlessPayload = cloudPayloads[cloudPayloads.length - 1];
+  check(
+    endlessTainted.runScoreTainted === false && endlessPayload?.score === 321,
+    '无尽/非闯关使用道具仍计分，不套用闯关污染',
+    JSON.stringify(endlessPayload),
+  );
+
   const dailyCarry = new GameCore(adapter);
   dailyCarry.dailySeed = {
     status: 'ok',
@@ -1883,6 +1898,17 @@ console.log('\n[6] 趣味工坊：热门挑战码榜单');
     carryPayload?.category === 'CHALLENGE' && carryPayload?.dailyKey === undefined,
     '今日怪物理后开普通挑战不会把成绩写进今日榜',
     JSON.stringify(carryPayload),
+  );
+  dailyCarry.startTodayLabRecipe();
+  dailyCarry.score = 789;
+  (dailyCarry as unknown as { submitCloudScore(): void }).submitCloudScore();
+  await Promise.resolve();
+  const dailyPayload = cloudPayloads[cloudPayloads.length - 1];
+  check(
+    dailyPayload?.category === 'CHALLENGE' &&
+      dailyPayload?.dailyKey === dailyCarry.dailyLabDate,
+    '今日怪物理成绩带 dailyKey 上报今日榜',
+    JSON.stringify(dailyPayload),
   );
   (adapter as unknown as { cloudSubmitScore: typeof originalSubmit }).cloudSubmitScore = originalSubmit;
   (adapter as unknown as { cloudLeaderboardEnabled: typeof originalEnabled }).cloudLeaderboardEnabled = originalEnabled;
@@ -2590,6 +2616,73 @@ console.log('\n[7] 每周主题挑战 + 周榜');
   check(
     skinUiCore.state === 'DAILY_SIGNIN' && skinUiCore.previousState === 'CATALOG',
     '外观页「去签到」打开签到弹窗（关闭后回到外观页）',
+  );
+
+  // W1：首局结算的明日订单预告
+  harness.analytics.length = 0;
+  adapter.saveData('pizza_tower_first_run_v1', '');
+  const previewCore = new GameCore(adapter);
+  previewCore.startClassicGame();
+  previewCore.confirmPreRunLoadout();
+  check(previewCore.isFirstRun === true, '首次开局标记为首局');
+  check(previewCore.firstDayPreviewShown === false, '首局开局时预告埋点未触发');
+  previewCore.score = 100;
+  (previewCore as unknown as { finishGameOver(): void }).finishGameOver();
+  const previewEvents = () =>
+    harness.analytics.filter((e) => e.event === 'first_day_preview_shown');
+  check(previewEvents().length === 1, '首局结算触发且仅触发一次 first_day_preview_shown 埋点');
+  check(previewCore.firstDayPreviewShown === true, '首局预告埋点标记已置位（防复活重复）');
+  // 模拟首局看广告复活后二次结算：标记不重复
+  (previewCore as unknown as { finishGameOver(): void }).finishGameOver();
+  check(previewEvents().length === 1, '首局复活二次结算不重复触发预告埋点');
+
+  // 非首局：已有标记时不应再触发预告
+  const secondCore = new GameCore(adapter);
+  secondCore.startClassicGame();
+  secondCore.confirmPreRunLoadout();
+  check(secondCore.isFirstRun === false, '写过首局标记后二次开局不再是首局');
+  secondCore.score = 100;
+  (secondCore as unknown as { finishGameOver(): void }).finishGameOver();
+  check(previewEvents().length === 1, '非首局结算不再触发明日预告埋点');
+
+  // 方案 C：首单必给 2 护盾，非首单随机 ×1
+  adapter.saveData('pizza_tower_daily_state_v1', '');
+  harness.analytics.length = 0;
+  const firstOrderCore = new GameCore(adapter);
+  firstOrderCore.boosters = { shield: 0, honey: 0, glaze: 0, magnet: 0 };
+  const firstReward = firstOrderCore.claimDailyChallengeReward();
+  check(firstReward === 'shield', '生涯首单奖励固定为护盾', String(firstReward));
+  check(firstOrderCore.boosters.shield === 2, '生涯首单发放 2 个护盾', `shield=${firstOrderCore.boosters.shield}`);
+  check(firstOrderCore.lastOrderClaimWasFirst === true, '首单标记供 toast 文案使用');
+  check(firstOrderCore.isFirstOrderPending() === false, '领取后不再视为首单待发放');
+  check(
+    harness.analytics.some(
+      (e) => e.event === 'daily_order_claim' && e.data.item === 'shield',
+    ),
+    '首单领奖埋点 item=shield',
+  );
+  check(firstOrderCore.claimDailyChallengeReward() === null, '当日重复领奖返回 null（幂等）');
+
+  // 跨天且已有完成记录：非首单，随机 ×1
+  const nextDayCore = new GameCore(adapter);
+  nextDayCore.boosters = { shield: 0, honey: 0, glaze: 0, magnet: 0 };
+  nextDayCore.dailyState = {
+    date: '',
+    claimed: false,
+    streakDays: 2,
+    lastCompletedDate: '2026-12-08',
+  };
+  const nonFirstReward = nextDayCore.claimDailyChallengeReward();
+  const totalAfter = Object.values(nextDayCore.boosters).reduce((a, b) => a + b, 0);
+  check(
+    nonFirstReward !== null && ['shield', 'honey', 'glaze', 'magnet'].includes(nonFirstReward),
+    '非首单奖励为四选一随机道具',
+    String(nonFirstReward),
+  );
+  check(
+    totalAfter === 1 && nextDayCore.boosters[nonFirstReward as 'shield'] === 1,
+    '非首单只发放 1 个道具（非 2 个护盾）',
+    `total=${totalAfter}`,
   );
 
   adapter.destroy();

@@ -562,7 +562,18 @@ exports.main = async (event = {}) => {
           weekKey,
           dailyKey,
         );
-        return { ok: true, category, weekKey: weekKey || undefined, dailyKey: dailyKey || undefined, rank, message: '个人最好成绩未变化' };
+        const total = dailyKey
+          ? (await col.where({ category, dailyKey }).count()).total || 0
+          : undefined;
+        return {
+          ok: true,
+          category,
+          weekKey: weekKey || undefined,
+          dailyKey: dailyKey || undefined,
+          rank,
+          total,
+          message: '个人最好成绩未变化',
+        };
       }
 
       const doc = {
@@ -601,7 +612,10 @@ exports.main = async (event = {}) => {
         }
       }
       const rank = await computeRank(col, category, doc, weekKey, dailyKey);
-      return { ok: true, category, weekKey: weekKey || undefined, dailyKey: dailyKey || undefined, rank };
+      const total = dailyKey
+        ? (await col.where({ category, dailyKey }).count()).total || 0
+        : undefined;
+      return { ok: true, category, weekKey: weekKey || undefined, dailyKey: dailyKey || undefined, rank, total };
     }
 
     if (action === 'top') {

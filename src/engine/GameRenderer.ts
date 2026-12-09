@@ -124,6 +124,7 @@ export class GameRenderer {
       case 'PLAYING':
         this.drawPlayingHUD(ctx);
         if (this.core.preRunLoadoutOpen) this.drawPreRunLoadout(ctx);
+        else if (this.core.stageBoosterDrawerOpen) this.drawStageBoosterDrawer(ctx);
         break;
       case 'PAUSED':
         this.drawPlayingHUD(ctx);
@@ -1503,9 +1504,15 @@ export class GameRenderer {
       const s = bestShare.score || undefined;
       this.core.trackEvent('share_click', { channel: 'home_best_score' });
       void this.platform
-        .shareChallenge(code, h, s, this.core.playerAlias, h)
+        .shareChallenge(code, h, s, this.core.playerAlias, h, 'emotion')
         .then((ok) => {
-          this.core.trackEvent('share_result', { channel: 'home_best_score', ok: ok ? 1 : 0 });
+          const copy = this.platform.lastShareCopy;
+          this.core.trackEvent('share_result', {
+            channel: 'home_best_score',
+            ok: ok ? 1 : 0,
+            copy_id: copy?.id ?? '',
+            copy_type: copy?.type ?? '',
+          });
           this.core.showToast(ok ? '挑战已发出，等好友应战！' : `挑战码 ${code}，截图发给好友`);
         });
     };
@@ -1929,7 +1936,9 @@ export class GameRenderer {
       orderInfo.tag,
       orderClaimed
         ? `连续完成 ${this.core.dailyState.streakDays} 天 · 今日已领`
-        : `目标 ${orderInfo.targetHeight} 层 · 首通随机道具 ×1`,
+        : this.core.isFirstOrderPending()
+          ? `目标 ${orderInfo.targetHeight} 层 · 首单送护盾 ×2`
+          : `目标 ${orderInfo.targetHeight} 层 · 首通随机道具 ×1`,
       '#C4B5FD',
     );
     drawCardCta(
@@ -2930,7 +2939,7 @@ export class GameRenderer {
       const opponent = this.core.challengeOpponentAlias || '好友';
       const scorePart = challengeBanner.score > 0 ? ` / ${challengeBanner.score} 分` : '';
       const bannerLabel = isDailyBanner
-        ? `订单目标 ${challengeBanner.height} 层 · 达成领随机道具`
+        ? `订单目标 ${challengeBanner.height} 层 · 达成领${this.core.isFirstOrderPending() ? '护盾 ×2' : '随机道具'}`
         : `${opponent} 的纪录 ${challengeBanner.height} 层${scorePart} · 超过它`;
       const bannerW = 224;
       const bannerY = 198;
@@ -3002,8 +3011,7 @@ export class GameRenderer {
         );
       }
 
-      // 闯关也开放道具：位置略上移，避开底部教学卡片
-      const dockY = this.core.activeStage ? 500 : 592;
+      const dockY = 592;
       const boosterDefs: Array<{
           type: BoosterType;
           title: string;
@@ -3028,7 +3036,7 @@ export class GameRenderer {
           const runCount = this.core.runBoosters[b.type];
           const hasRunStock = runCount > 0;
           const hadSupply = this.core.boosters[b.type] > 0;
-          const canAd = runCount < 2 && this.core.runBoosterAdClaims[b.type] < 1;
+          const canAd = runCount < 2 && !this.core.runBoosterBundleClaim;
           const bx = slotStartX + idx * (slotW + slotGap);
           this.ui.drawButton(ctx, {
             id: `hud_boost_${b.type}`,
@@ -3048,47 +3056,27 @@ export class GameRenderer {
         });
       });
 
-      // 新手/新机制教学卡片（第 1、6、11、16 关；稳居餐盘下方实木桌面区）
+      // 新机制提示：改为底部单行提示条，不再使用大卡片遮挡托盘
       if (this.core.activeStage && this.core.stageGuideBanner) {
         const banner = this.core.stageGuideBanner;
-        const cardX = 16;
-        const cardY = 588;
-        const cardW = w - 32;
-        const cardH = 52;
         const fade = banner.timer < 0.4 ? Math.max(0, banner.timer / 0.4) : 1;
-
         ctx.save();
         ctx.globalAlpha = fade;
-        roundRectPath(ctx, cardX, cardY, cardW, cardH, 12);
-        ctx.fillStyle = 'rgba(36, 16, 6, 0.92)';
+        roundRectPath(ctx, 16, 644, w - 32, 20, 10);
+        ctx.fillStyle = 'rgba(34, 14, 6, 0.94)';
         ctx.fill();
-        ctx.lineWidth = 2;
-        ctx.strokeStyle = banner.accent;
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = 'rgba(253, 224, 71, 0.55)';
         ctx.stroke();
-
-        roundRectPath(ctx, cardX + 6, cardY + 8, 4, cardH - 16, 2);
-        ctx.fillStyle = banner.accent;
-        ctx.fill();
-
         drawFittedText(
           ctx,
           banner.title,
-          cardX + 18,
-          cardY + 17,
-          cardW - 30,
-          '900 12.5px system-ui, "PingFang SC", sans-serif',
+          cx,
+          654,
+          w - 48,
+          '800 10px system-ui, "PingFang SC", sans-serif',
           banner.accent,
-          'left',
-        );
-        drawFittedText(
-          ctx,
-          banner.detail,
-          cardX + 18,
-          cardY + 37,
-          cardW - 30,
-          '700 11px system-ui, "PingFang SC", sans-serif',
-          '#FFFBEB',
-          'left',
+          'center',
         );
         ctx.restore();
       }
@@ -3097,7 +3085,8 @@ export class GameRenderer {
       if (
         this.core.activeStage?.id === 1 &&
         this.core.stage1IdleTimer >= 3.0 &&
-        !this.core.fallingPizza.active
+        !this.core.fallingPizza.active &&
+        !this.core.stageGuideBanner
       ) {
         const bob = Math.sin(this.core.elapsedTime * 7) * 3;
         drawOutlinedText(
@@ -4799,9 +4788,22 @@ export class GameRenderer {
         this.platform.playSound('click');
         this.core.trackEvent('share_click', { channel: 'challenge_code', code });
         void this.platform
-          .shareChallenge(code, this.core.stack.length || undefined, this.core.score || undefined, this.core.playerAlias)
+          .shareChallenge(
+            code,
+            this.core.stack.length || undefined,
+            this.core.score || undefined,
+            this.core.playerAlias,
+            undefined,
+            'recipe',
+          )
           .then((ok) => {
-            this.core.trackEvent('share_result', { channel: 'challenge_code', ok: ok ? 1 : 0 });
+            const copy = this.platform.lastShareCopy;
+            this.core.trackEvent('share_result', {
+              channel: 'challenge_code',
+              ok: ok ? 1 : 0,
+              copy_id: copy?.id ?? '',
+              copy_type: copy?.type ?? '',
+            });
             this.core.showToast(ok ? `已发起挑战：${code}` : `挑战码：${code}（截图发给好友）`);
           });
       },
@@ -5578,7 +5580,122 @@ export class GameRenderer {
     }
   }
 
-  /** 非闯关开局前的轻量补给面板：只展示本局可带数量与看广告 +1。 */
+  /** 主线折叠道具抽屉：单个「道具」按钮打开，避免横跨托盘。 */
+  private drawStageBoosterDrawer(ctx: CanvasRenderingContext2D): void {
+    const w = LOGICAL_WIDTH;
+    const h = LOGICAL_HEIGHT;
+    const cx = w / 2;
+    this.ui.registerButton({
+      id: 'stage_bag_blocker',
+      rect: { x: 0, y: 0, w, h },
+      label: '',
+      bgTop: '',
+      bgBottom: '',
+      lipColor: '',
+      onClick: () => {},
+    });
+    ctx.save();
+    this.fillViewport(ctx, 'rgba(10, 5, 2, 0.78)');
+    const mw = Math.min(330, w - 24);
+    const mh = 392;
+    const mx = cx - mw / 2;
+    const my = Math.round((h - mh) / 2);
+    roundRectPath(ctx, mx, my, mw, mh, 20);
+    ctx.fillStyle = 'rgba(34, 14, 6, 0.97)';
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = 'rgba(253, 224, 71, 0.72)';
+    ctx.stroke();
+
+    drawOutlinedText(ctx, '本局道具', cx, my + 32, '900 19px system-ui, "PingFang SC", sans-serif', '#FDE047', '#3B1A08', 4);
+    drawFittedText(ctx, '每种最多 2 个 · 使用后本局不计排行榜分数', cx, my + 54, mw - 36, '700 9.5px system-ui, "PingFang SC", sans-serif', '#FDBA74', 'center');
+
+    const defs: Array<{ type: BoosterType; title: string; color: string }> = [
+      { type: 'shield', title: '稳塔护盾', color: '#22D3EE' },
+      { type: 'honey', title: '双倍蜂蜜', color: '#FDE047' },
+      { type: 'glaze', title: '糖霜环', color: '#FB923C' },
+      { type: 'magnet', title: '精准磁吸', color: '#C084FC' },
+    ];
+    defs.forEach((item, idx) => {
+      const ry = my + 70 + idx * 58;
+      const rowX = mx + 14;
+      const rowW = mw - 28;
+      roundRectPath(ctx, rowX, ry, rowW, 48, 11);
+      ctx.fillStyle = 'rgba(69, 26, 3, 0.92)';
+      ctx.fill();
+      ctx.lineWidth = 1.2;
+      ctx.strokeStyle = item.color;
+      ctx.stroke();
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.font = '900 12px system-ui, "PingFang SC", sans-serif';
+      ctx.fillStyle = '#FFFBEB';
+      ctx.fillText(item.title, rowX + 12, ry + 18);
+      ctx.font = '800 10px system-ui, sans-serif';
+      ctx.fillStyle = '#FDE047';
+      ctx.fillText(`可用 ×${this.core.runBoosters[item.type]}`, rowX + 12, ry + 34);
+      this.ui.drawButton(ctx, {
+        id: `stage_bag_use_${item.type}`,
+        rect: { x: rowX + rowW - 76, y: ry + 8, w: 66, h: 32 },
+        label: '使用',
+        bgTop: '#FB923C',
+        bgBottom: '#EA580C',
+        lipColor: '#9A3412',
+        outlineColor: '#FEF3C7',
+        textColor: '#FFFFFF',
+        fontSize: 11,
+        radius: 9,
+        disabled: this.core.runBoosters[item.type] <= 0,
+        onClick: () => {
+          this.core.useRunBooster(item.type);
+          this.core.closeStageBoosterDrawer();
+        },
+      });
+    });
+
+    const allFull =
+      this.core.runBoosters.shield >= 2 &&
+      this.core.runBoosters.honey >= 2 &&
+      this.core.runBoosters.glaze >= 2 &&
+      this.core.runBoosters.magnet >= 2;
+    const bundleDisabled = this.core.runBoosterBundleClaim || allFull || this.core.isAdBusy;
+    this.ui.drawButton(ctx, {
+      id: 'stage_bag_bundle',
+      rect: { x: mx + 18, y: my + 310, w: mw - 36, h: 36 },
+      label: this.core.runBoosterBundleClaim
+        ? '本局补给已用'
+        : allFull
+          ? '四种道具已带满'
+          : '看广告补齐四种 +1',
+      bgTop: bundleDisabled ? '#4B5563' : '#A78BFA',
+      bgBottom: bundleDisabled ? '#374151' : '#7C3AED',
+      lipColor: bundleDisabled ? '#1F2937' : '#4C1D95',
+      outlineColor: bundleDisabled ? 'rgba(209, 213, 219, 0.35)' : '#EDE9FE',
+      textColor: bundleDisabled ? '#D1D5DB' : '#FFFFFF',
+      fontSize: 11.5,
+      radius: 10,
+      disabled: bundleDisabled,
+      onClick: () => {
+        void this.core.watchAdForBoosterBundle();
+      },
+    });
+    this.ui.drawButton(ctx, {
+      id: 'stage_bag_close',
+      rect: { x: mx + 18, y: my + 352, w: mw - 36, h: 28 },
+      label: '收起',
+      bgTop: '#94A3B8',
+      bgBottom: '#475569',
+      lipColor: '#1E293B',
+      fontSize: 11,
+      radius: 9,
+      onClick: () => {
+        this.core.closeStageBoosterDrawer();
+      },
+    });
+    ctx.restore();
+  }
+
+  /** 非闯关开局前的轻量补给面板：展示本局数量，一次广告补齐四种。 */
   private drawPreRunLoadout(ctx: CanvasRenderingContext2D): void {
     const w = LOGICAL_WIDTH;
     const h = LOGICAL_HEIGHT;
@@ -5657,52 +5774,49 @@ export class GameRenderer {
       ctx.textAlign = 'right';
       ctx.fillText(`${count}/2`, rowX + rowW - 104, ry + 31);
 
-      const canAd = count < 2 && this.core.runBoosterAdClaims[item.type] < 1;
-      if (canAd) {
-        this.ui.drawButton(ctx, {
-          id: `loadout_ad_${item.type}`,
-          rect: { x: rowX + rowW - 94, y: ry + 15, w: 82, h: 32 },
-          label: '广告 +1',
-          bgTop: '#A78BFA',
-          bgBottom: '#7C3AED',
-          lipColor: '#4C1D95',
-          outlineColor: '#EDE9FE',
-          textColor: '#FFFFFF',
-          fontSize: 11,
-          radius: 9,
-          disabled: this.core.isAdBusy,
-          onClick: () => {
-            void this.core.watchAdForRunBooster(item.type);
-          },
-        });
-      } else {
-        this.ui.drawButton(ctx, {
-          id: `loadout_ad_${item.type}`,
-          rect: { x: rowX + rowW - 94, y: ry + 15, w: 82, h: 32 },
-          label: count >= 2 ? '已带满' : '广告已用',
-          bgTop: '#4B5563',
-          bgBottom: '#374151',
-          lipColor: '#1F2937',
-          outlineColor: 'rgba(209, 213, 219, 0.35)',
-          textColor: '#D1D5DB',
-          fontSize: 10.5,
-          radius: 9,
-          disabled: true,
-          onClick: () => {},
-        });
-      }
+      ctx.textAlign = 'right';
+      ctx.font = '900 12px system-ui, sans-serif';
+      ctx.fillStyle = count >= 2 ? '#6EE7B7' : '#FDE047';
+      ctx.fillText(`${count}/2`, rowX + rowW - 14, ry + 31);
     });
 
+    const allFull =
+      this.core.runBoosters.shield >= 2 &&
+      this.core.runBoosters.honey >= 2 &&
+      this.core.runBoosters.glaze >= 2 &&
+      this.core.runBoosters.magnet >= 2;
+    const bundleDisabled = this.core.runBoosterBundleClaim || allFull || this.core.isAdBusy;
+    const actionX = mx + 20;
+    const actionY = my + mh - 60;
+    const actionW = mw - 40;
+    const adW = 110;
+    const gapW = 10;
+    this.ui.drawButton(ctx, {
+      id: 'loadout_bundle_ad',
+      rect: { x: actionX, y: actionY, w: adW, h: 44 },
+      label: this.core.runBoosterBundleClaim ? '已补' : allFull ? '已满' : '补道具',
+      bgTop: bundleDisabled ? '#4B5563' : '#A78BFA',
+      bgBottom: bundleDisabled ? '#374151' : '#7C3AED',
+      lipColor: bundleDisabled ? '#1F2937' : '#4C1D95',
+      outlineColor: bundleDisabled ? 'rgba(209, 213, 219, 0.35)' : '#EDE9FE',
+      textColor: bundleDisabled ? '#D1D5DB' : '#FFFFFF',
+      fontSize: 12,
+      radius: 12,
+      disabled: bundleDisabled,
+      onClick: () => {
+        void this.core.watchAdForBoosterBundle();
+      },
+    });
     this.ui.drawButton(ctx, {
       id: 'loadout_start',
-      rect: { x: mx + 28, y: my + mh - 60, w: mw - 56, h: 44 },
+      rect: { x: actionX + adW + gapW, y: actionY, w: actionW - adW - gapW, h: 44 },
       label: '开始本局挑战',
       bgTop: '#FB923C',
       bgBottom: '#EA580C',
       lipColor: '#9A3412',
       outlineColor: '#FEF3C7',
       textColor: '#FFFFFF',
-      fontSize: 15,
+      fontSize: 14,
       radius: 14,
       onClick: () => {
         this.core.confirmPreRunLoadout();
@@ -5728,7 +5842,10 @@ export class GameRenderer {
 
     const canRevive = !this.core.revivedThisRun && this.core.stack.length >= 1;
     const verdict = this.core.getChallengeVerdict();
-    const extraHeight = (canRevive ? 52 : 0) + (verdict ? 44 : 0);
+    // W1 留存改造：首局结算卡底部加「明日订单预告」条，仅占 16px 额外高度。
+    const showFirstDayPreview = this.core.isFirstRun;
+    const extraHeight =
+      (canRevive ? 52 : 0) + (verdict ? 44 : 0) + (showFirstDayPreview ? 16 : 0);
 
     ctx.save();
     this.fillViewport(ctx, 'rgba(15, 8, 4, 0.74)');
@@ -5800,9 +5917,17 @@ export class GameRenderer {
             ? 100
             : Math.max(0, Math.min(100, Math.round(((total - rank) / (total - 1)) * 100)));
         summaryText = `当前名次 #${rank} 已超过${exceed}%玩家`;
+      } else if (rank !== null && rank > 0) {
+        // 提交接口先返回名次，总人数随后到达；不要卡在“结算中”。
+        summaryText = `当前名次 #${rank} · 正在统计今日人数`;
       } else {
         summaryText = '当前名次 · 结算中';
       }
+      summaryColor = '#FDE047';
+    }
+    // 首局 near-miss 优先级最高：新用户第一眼要看到「差一点就成了」。
+    if (this.core.isFirstRun && this.core.firstRunNearMissText) {
+      summaryText = this.core.firstRunNearMissText;
       summaryColor = '#FDE047';
     }
     drawFittedText(
@@ -5990,9 +6115,16 @@ export class GameRenderer {
               myScore,
               this.core.playerAlias,
               this.core.challengeTarget?.height || undefined,
+              'emotion',
             )
             .then((ok) => {
-              this.core.trackEvent('share_result', { channel: 'rematch', ok: ok ? 1 : 0 });
+              const copy = this.platform.lastShareCopy;
+              this.core.trackEvent('share_result', {
+                channel: 'rematch',
+                ok: ok ? 1 : 0,
+                copy_id: copy?.id ?? '',
+                copy_type: copy?.type ?? '',
+              });
               this.core.showToast(
                 ok ? '已回敬好友，等 TA 来应战！' : `挑战码 ${code}，截图发给好友`,
               );
@@ -6003,6 +6135,37 @@ export class GameRenderer {
       },
     });
     btnY += 52;
+
+    if (showFirstDayPreview) {
+      const previewH = 40;
+      const previewY = my + mh - previewH - 8;
+      roundRectPath(ctx, mx + 24, previewY, mw - 48, previewH, 10);
+      ctx.fillStyle = 'rgba(253, 224, 71, 0.09)';
+      ctx.fill();
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = 'rgba(253, 224, 71, 0.4)';
+      ctx.stroke();
+      drawFittedText(
+        ctx,
+        '明早 0 点有今日订单',
+        cx,
+        previewY + 15,
+        mw - 64,
+        '800 12px system-ui, "PingFang SC", sans-serif',
+        '#FDE047',
+        'center',
+      );
+      drawFittedText(
+        ctx,
+        '首单通关送 2 个护盾 · 明天见',
+        cx,
+        previewY + 30,
+        mw - 64,
+        '600 10px system-ui, "PingFang SC", sans-serif',
+        '#FCD34D',
+        'center',
+      );
+    }
 
     if (this.core.isLabDailyRun && this.core.stack.length >= 5) {
       const tipY = Math.min(LOGICAL_HEIGHT - 16, my + mh + 16);
@@ -6129,7 +6292,11 @@ export class GameRenderer {
       ctx.textAlign = 'center';
       ctx.font = '800 12px system-ui, "PingFang SC", sans-serif';
       ctx.fillStyle = '#FBBF24';
-      ctx.fillText(`🔥  连续完成 ${this.core.dailyState.streakDays} 天 · 随机道具奖励已发往补给站`, boxX + boxW / 2, boxY + 108);
+      ctx.fillText(
+        `🔥  连续完成 ${this.core.dailyState.streakDays} 天 · ${this.core.lastOrderClaimWasFirst ? '首单护盾 ×2' : '随机道具'}已发往补给站`,
+        boxX + boxW / 2,
+        boxY + 108,
+      );
 
       const btnY = boxY + boxH + 16;
       this.ui.drawButton(ctx, {
@@ -6156,12 +6323,24 @@ export class GameRenderer {
       ctx.fillStyle = '#E2E8F0';
       ctx.fillText(`特色规则：${info.tag}`, boxX + 16, boxY + 52);
       ctx.fillText(`目标高度：达成 ${info.targetHeight} 层`, boxX + 16, boxY + 74);
-      ctx.fillText(`每日奖励：首通随机获赠 1 件道具`, boxX + 16, boxY + 96);
+      ctx.fillText(
+        this.core.isFirstOrderPending()
+          ? `每日奖励：首单通关获赠 2 个安全护盾`
+          : `每日奖励：首通随机获赠 1 件道具`,
+        boxX + 16,
+        boxY + 96,
+      );
 
       ctx.textAlign = 'center';
       ctx.font = '800 12px system-ui, "PingFang SC", sans-serif';
       ctx.fillStyle = '#FBBF24';
-      ctx.fillText('🎁 今日首通可随机获得一个免费补给道具', boxX + boxW / 2, boxY + 124);
+      ctx.fillText(
+        this.core.isFirstOrderPending()
+          ? '🎁 首单通关送 2 个安全护盾，之后每天随机送道具'
+          : '🎁 今日首通可随机获得一个免费补给道具',
+        boxX + boxW / 2,
+        boxY + 124,
+      );
 
       const btnY = boxY + boxH + 16;
       this.ui.drawButton(ctx, {

@@ -79,6 +79,8 @@ export interface CloudSubmitResult {
   ok: boolean;
   message?: string;
   rank?: number;
+  /** 今日榜：当前参与人数，便于结算页立即算百分位。 */
+  total?: number;
 }
 
 export interface LabHotEntry {
@@ -206,13 +208,18 @@ export class CloudLeaderboard {
     if (payload.category === 'WEEKLY') {
       req.weekKey = cleanWeek;
     }
-    const res = await this.call<{ ok?: boolean; rank?: number; message?: string }>(req);
+    if (payload.category === 'CHALLENGE') {
+      const cleanDaily = sanitizeDailyKey(payload.dailyKey);
+      if (cleanDaily) req.dailyKey = cleanDaily;
+    }
+    const res = await this.call<{ ok?: boolean; rank?: number; total?: number; message?: string }>(req);
     if (!res.ok || !res.data) {
       return { ok: false, message: res.message };
     }
     return {
       ok: res.data.ok !== false,
       rank: typeof res.data.rank === 'number' ? res.data.rank : undefined,
+      total: typeof res.data.total === 'number' ? res.data.total : undefined,
       message: res.data.message,
     };
   }
