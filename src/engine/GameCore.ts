@@ -3573,7 +3573,8 @@ export class GameCore {
    */
   public getResultBottomTip(): 'first_day' | 'lab_daily' | null {
     if (this.isFirstRun) return 'first_day';
-    if (this.isLabDailyRun && this.stack.length >= 5) return 'lab_daily';
+    // 今日怪物理结算常驻显示工坊引导，不设层数门槛。
+    if (this.isLabDailyRun) return 'lab_daily';
     return null;
   }
 

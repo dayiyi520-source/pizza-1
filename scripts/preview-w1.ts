@@ -121,7 +121,7 @@ console.log('  first_run 标记已写入 =', storage.get('pizza_tower_first_run_
 // --- 3) 今日怪物理结算：底部固定工坊引导条 ---
 const labCore = new GameCore(adapter);
 labCore.startTodayLabRecipe();
-labCore.stack = Array.from({ length: 8 }, (_, i): StackedPizza => {
+labCore.stack = Array.from({ length: 4 }, (_, i): StackedPizza => {
   const flavor = PIZZA_FLAVORS[i % PIZZA_FLAVORS.length];
   return {
     id: i + 1, flavorIndex: i % PIZZA_FLAVORS.length,

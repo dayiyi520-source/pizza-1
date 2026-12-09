@@ -1467,7 +1467,7 @@ console.log('\n[4] 趣味工坊：今日怪物理局');
   (labCore as unknown as { isFirstRun: boolean }).isFirstRun = false;
   check(
     labCore.getResultBottomTip() === 'lab_daily',
-    '今日怪物理局达 5 层后结算卡底部固定显示工坊引导（替代原 toast）',
+    '今日怪物理结算常驻显示工坊引导（不设层数门槛，替代原 toast）',
     String(labCore.getResultBottomTip()),
   );
 
@@ -2656,9 +2656,11 @@ console.log('\n[7] 每周主题挑战 + 周榜');
   tipCore.stack = Array.from({ length: 6 }, (_, i) => ({ id: i + 1 })) as never;
   check(tipCore.getResultBottomTip() === 'first_day', '首局与今日怪物理同时满足时首日预告优先');
   (tipCore as unknown as { isFirstRun: boolean }).isFirstRun = false;
-  check(tipCore.getResultBottomTip() === 'lab_daily', '非首局今日怪物理达 5 层显示工坊引导');
-  tipCore.stack = Array.from({ length: 4 }, (_, i) => ({ id: i + 1 })) as never;
-  check(tipCore.getResultBottomTip() === null, '今日怪物理不足 5 层不显示底部提示');
+  check(tipCore.getResultBottomTip() === 'lab_daily', '非首局今日怪物理显示工坊引导');
+  tipCore.stack = Array.from({ length: 1 }, (_, i) => ({ id: i + 1 })) as never;
+  check(tipCore.getResultBottomTip() === 'lab_daily', '今日怪物理仅 1 层也常驻显示工坊引导（无层数门槛）');
+  tipCore.isLabDailyRun = false;
+  check(tipCore.getResultBottomTip() === null, '非今日怪物理的普通结算无底部提示');
 
   // 方案 C：首单必给 2 护盾，非首单随机 ×1
   adapter.saveData('pizza_tower_daily_state_v1', '');
