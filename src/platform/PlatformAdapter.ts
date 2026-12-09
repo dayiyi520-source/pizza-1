@@ -21,7 +21,7 @@ import {
   SoundOptions,
 } from './AudioEngine';
 import { AdPlacement, AdResult, AdService, InterstitialScene, WebAdHandler } from './AdService';
-import { pickShareCopy, ShareCopy } from './shareCopy';
+import { pickShareCopy, ShareCopy, ShareCopyKind } from './shareCopy';
 import { ANALYTICS_DEBUG, GAME_VERSION, WX_GAME_CLUB_OPENLINK } from './wxConfig';
 import {
   CloudLeaderboard,
@@ -173,10 +173,15 @@ export interface IPlatformAdapter {
     score?: number,
     alias?: string,
     targetHeight?: number,
-    copyKind?: 'emotion' | 'recipe',
+    copyKind?: ShareCopyKind,
+    author?: { alias?: string; plays?: number; bestHeight?: number },
   ): Promise<boolean>;
   /** 分享成绩卡（5:4 分享图 + 成绩标题，不带任何道具/复活奖励）。 */
-  shareScoreCard(card: ScoreCardData): Promise<boolean>;
+  shareScoreCard(
+    card: ScoreCardData,
+    copyKind?: ShareCopyKind,
+    author?: { alias?: string; plays?: number; bestHeight?: number },
+  ): Promise<boolean>;
   /** 启动参数里的挑战码（好友点分享卡片进入时携带）。 */
   getLaunchCode(): string | null;
   /** 启动参数里的挑战信息（挑战码 + 发起者成绩）。 */
@@ -724,9 +729,10 @@ export class PlatformAdapter implements IPlatformAdapter {
     score?: number,
     alias?: string,
     targetHeight?: number,
-    copyKind: 'emotion' | 'recipe' = 'emotion',
+    copyKind: ShareCopyKind = 'emotion',
+    author?: { alias?: string; plays?: number; bestHeight?: number },
   ): Promise<boolean> {
-    const copy = pickShareCopy(copyKind, height || 0, targetHeight || 0, this.shareCopySeq++);
+    const copy = pickShareCopy(copyKind, height || 0, targetHeight || 0, this.shareCopySeq++, author);
     this.lastShareCopy = copy;
     const title = copy.title;
     const query = [
@@ -763,7 +769,11 @@ export class PlatformAdapter implements IPlatformAdapter {
    * 用第二块 wx.createCanvas() 画 5:4 卡片并导出临时图作为 imageUrl；
    * 无导出能力时降级为纯标题分享，不影响主流程。
    */
-  public async shareScoreCard(card: ScoreCardData): Promise<boolean> {
+  public async shareScoreCard(
+    card: ScoreCardData,
+    copyKind: ShareCopyKind = 'emotion',
+    author?: { alias?: string; plays?: number; bestHeight?: number },
+  ): Promise<boolean> {
     const opponent = (card.challengeOpponent || '').toUpperCase().slice(0, 4);
     const targetPart =
       card.challengeTargetHeight && card.challengeTargetHeight > 0
@@ -777,7 +787,24 @@ export class PlatformAdapter implements IPlatformAdapter {
           : card.challengeOutcome === 'tie'
             ? `和${opponent ? ` ${opponent} ` : '好友'}${targetPart}打平！`
             : '';
-    const title = `${challengePrefix}我在《再来一块披萨》叠了 ${Math.max(0, Math.floor(card.height))} 层，拿下 ${Math.max(0, Math.floor(card.score))} 分！来挑战？`;
+    // 标题走文案池：作者轨（玩他人配方）/ 情绪轨（自己的成绩）。
+    // 有好友胜负时不套情绪文案（goal 是好友纪录，会算出「差 N 层到 X 层」这种错话），
+    // 只保留胜负前缀 + 层数，竞技信息优先。
+    let title: string;
+    if (challengePrefix) {
+      this.lastShareCopy = null;
+      title = `${challengePrefix}我 ${Math.max(0, Math.floor(card.height))} 层，拿下 ${Math.max(0, Math.floor(card.score))} 分`;
+    } else {
+      const copy = pickShareCopy(
+        copyKind,
+        card.height,
+        card.challengeTargetHeight || 0,
+        this.shareCopySeq++,
+        author,
+      );
+      this.lastShareCopy = copy;
+      title = copy.title;
+    }
     const query = [
       `from=score`,
       card.challengeCode ? `code=${encodeURIComponent(card.challengeCode)}` : '',

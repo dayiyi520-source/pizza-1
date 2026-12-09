@@ -7070,11 +7070,20 @@ export class GameRenderer {
     cardData: ScoreCardData = this.buildScoreCardData(),
     channel = 'score_card',
   ): void {
-    this.core.trackEvent('share_click', { channel, mode: cardData.modeName });
+    // 玩他人的独家配方 → 作者轨（带作者代号）；自己的成绩 → 情绪轨。
+    const labEntry = this.core.isHotLabChallenge ? this.core.activeLabEntry : null;
+    const copyKind = labEntry ? 'lab_author' : 'emotion';
+    this.core.trackEvent('share_click', { channel, mode: cardData.modeName, copy_kind: copyKind });
     void this.platform
-      .shareScoreCard(cardData)
+      .shareScoreCard(cardData, copyKind, labEntry ?? undefined)
       .then((ok) => {
-        this.core.trackEvent('share_result', { channel, ok: ok ? 1 : 0 });
+        const copy = this.platform.lastShareCopy;
+        this.core.trackEvent('share_result', {
+          channel,
+          ok: ok ? 1 : 0,
+          copy_id: copy?.id ?? '',
+          copy_type: copy?.type ?? '',
+        });
         this.core.showToast(ok ? '已拉起分享，选择好友或群聊' : '分享失败，请稍后重试');
       });
   }

@@ -28,6 +28,7 @@ import { ResourceManager } from '../src/engine/ResourceManager';
 import { AdService } from '../src/platform/AdService';
 import { AD_RULES, WX_AD_UNITS, WX_CLOUD_ENV } from '../src/platform/wxConfig';
 import { getDailySeedIndex } from '../src/engine/dailySeed';
+import { pickShareCopy } from '../src/platform/shareCopy';
 
 let failures = 0;
 function check(cond: boolean, label: string, detail = ''): void {
@@ -1117,12 +1118,12 @@ console.log('\n[2] 挑战码分享 / 成绩卡 / 深链启动');
   check(cardOk && cardShared?.imageUrl === 'wxfile://pizza-score-card.png', '成绩卡生成 5:4 分享图');
   check(
     Boolean(
-      cardShared?.title?.includes('1234') &&
-        cardShared?.title?.includes('21') &&
+      cardShared?.title?.includes('21') &&
         cardShared?.title?.includes('B8X1') &&
         cardShared?.title?.includes('我赢了'),
     ),
-    '成绩卡标题带分数、层数与挑战胜负',
+    '成绩卡标题带层数、对手代号与挑战胜负（分数由分享图与 query 承载）',
+    String(cardShared?.title),
   );
   check(
     Boolean(cardShared?.query?.startsWith('from=score') && !cardShared.query.includes('revive')),
@@ -2703,6 +2704,40 @@ console.log('\n[7] 每周主题挑战 + 周榜');
   check(tipCore.getResultBottomTip() === 'lab_daily', '今日怪物理仅 1 层也常驻显示工坊引导（无层数门槛）');
   tipCore.isLabDailyRun = false;
   check(tipCore.getResultBottomTip() === null, '非今日怪物理的普通结算无底部提示');
+
+  // 分享文案三轨：作者轨 / 配方轨 / 情绪轨
+  const authorCopy = pickShareCopy('lab_author', 9, 0, 0, {
+    alias: 'eifibt',
+    plays: 10,
+    bestHeight: 19,
+  });
+  check(
+    authorCopy.type === 'lab_author' && authorCopy.title.includes('EIFI'),
+    '作者轨文案带作者代号（截取 4 位、大写）',
+    authorCopy.title,
+  );
+  check(authorCopy.title.includes('9'), '作者轨文案带我的层数', authorCopy.title);
+  const authorCopies = Array.from({ length: 7 }, (_, i) =>
+    pickShareCopy('lab_author', 9, 0, i, { alias: 'EIFIBT', plays: 10, bestHeight: 19 }),
+  );
+  check(
+    new Set(authorCopies.map((c) => c.id)).size === 7 &&
+      authorCopies.every((c) => c.type === 'lab_author' && c.title.length > 0),
+    '作者轨 7 条文案轮换覆盖、均可产出',
+    authorCopies.map((c) => c.id).join(','),
+  );
+  const noPlaysCopy = pickShareCopy('lab_author', 9, 0, 2, { alias: 'ABCD', plays: 0, bestHeight: 0 });
+  check(
+    !noPlaysCopy.title.includes('0 人') && !noPlaysCopy.title.includes('最高 0 层'),
+    '缺少热度数据时作者轨回退到不依赖热度的文案',
+    noPlaysCopy.title,
+  );
+  const emotionCopy = pickShareCopy('emotion', 12, 15, 0);
+  check(
+    !emotionCopy.title.includes('配方'),
+    '情绪轨文案不出现「配方」（该词只属于工坊场景）',
+    emotionCopy.title,
+  );
 
   // 方案 C：首单必给 2 护盾，非首单随机 ×1
   adapter.saveData('pizza_tower_daily_state_v1', '');

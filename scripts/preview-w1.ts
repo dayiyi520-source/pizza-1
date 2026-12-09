@@ -75,6 +75,11 @@ for (let i = 0; i < 7; i++) {
   const c = pickShareCopy('recipe', 12, 15, i);
   console.log(`  [${c.type}/${c.id}] ${c.title}`);
 }
+console.log('=== 作者轨（玩别人的独家配方）===');
+for (let i = 0; i < 7; i++) {
+  const c = pickShareCopy('lab_author', 9, 0, i, { alias: 'EIFIBT', plays: 10, bestHeight: 19 });
+  console.log(`  [${c.type}/${c.id}] ${c.title}`);
+}
 
 // --- 2) 首局 near-miss 结算页 ---
 core.startStage({

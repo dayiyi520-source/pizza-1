@@ -8,7 +8,15 @@
  * - 类型内轮换（用分享次数取模），便于按 copy_type 做 A/B 归因
  */
 
-export type ShareCopyType = 'regret' | 'playful' | 'provoke' | 'showoff' | 'ask' | 'recipe' | 'recipe_provoke';
+export type ShareCopyType =
+  | 'regret'
+  | 'playful'
+  | 'provoke'
+  | 'showoff'
+  | 'ask'
+  | 'recipe'
+  | 'recipe_provoke'
+  | 'lab_author';
 
 export interface ShareCopy {
   id: string;
@@ -22,6 +30,23 @@ interface CopyDef {
   id: string;
   type: ShareCopyType;
   title: CopyTemplate;
+}
+
+/** 玩他人配方时，文案模板额外需要作者代号与配方热度。 */
+type AuthorCopyTemplate = (ctx: AuthorCopyContext) => string;
+
+export interface AuthorCopyContext {
+  height: number;
+  /** 作者代号，已转大写；空串表示匿名。 */
+  author: string;
+  plays: number;
+  bestHeight: number;
+}
+
+interface AuthorCopyDef {
+  id: string;
+  type: ShareCopyType;
+  title: AuthorCopyTemplate;
 }
 
 /** 情绪型：结算页「挑战好友」，标题只讲层数和情绪，不提码 */
@@ -63,13 +88,44 @@ const RECIPE_COPIES: CopyDef[] = [
   { id: 'recipe_provoke_03', type: 'recipe_provoke', title: (h) => `这套料我 ${h} 层，你再厉害也不能只叠几层吧` },
 ];
 
+/**
+ * 作者轨：玩别人的独家配方时使用。
+ * - 必须出现作者代号（社交感）与我的层数（可信度）
+ * - 邀请而非挑衅，目标人群 30~49 岁
+ * - 保留「配方」这个词，它是趣味工坊的专属词汇，也是引流的锚点
+ */
+const AUTHOR_COPIES: AuthorCopyDef[] = [
+  { id: 'lab_author_01', type: 'lab_author', title: (c) => `配方是 ${c.author} 做的，我卡在 ${c.height} 层 · 你来试试` },
+  { id: 'lab_author_02', type: 'lab_author', title: (c) => `这张独家配方有点邪门，我只叠到 ${c.height} 层` },
+  { id: 'lab_author_03', type: 'lab_author', title: (c) => `${c.author} 的配方，${c.plays} 人栽过，最高 ${c.bestHeight} 层，我 ${c.height} 层` },
+  { id: 'lab_author_04', type: 'lab_author', title: (c) => `别人的配方就是难，${c.height} 层就先撤了` },
+  { id: 'lab_author_05', type: 'lab_author', title: (c) => `这张配方我服了，${c.height} 层封顶` },
+  { id: 'lab_author_06', type: 'lab_author', title: (c) => `${c.plays} 个人挑战过这张配方，我 ${c.height} 层` },
+  { id: 'lab_author_07', type: 'lab_author', title: (c) => `配方作者 ${c.author}，我 ${c.height} 层，差距有点大` },
+];
+
+export type ShareCopyKind = 'emotion' | 'recipe' | 'lab_author';
+
 export function pickShareCopy(
-  kind: 'emotion' | 'recipe',
+  kind: ShareCopyKind,
   height: number,
   goal: number,
   seq: number,
+  author?: { alias?: string; plays?: number; bestHeight?: number },
 ): ShareCopy {
   const h = Math.max(0, Math.floor(height));
+  if (kind === 'lab_author') {
+    const ctx: AuthorCopyContext = {
+      height: h,
+      author: String(author?.alias || '').toUpperCase().slice(0, 4) || '某位主厨',
+      plays: Math.max(0, Math.floor(author?.plays || 0)),
+      bestHeight: Math.max(0, Math.floor(author?.bestHeight || 0)),
+    };
+    const def = AUTHOR_COPIES[((seq % AUTHOR_COPIES.length) + AUTHOR_COPIES.length) % AUTHOR_COPIES.length];
+    // 作者与热度都缺时，「N 人栽过」类文案会露出 0，回退到不依赖热度的第一条。
+    const safe = ctx.plays > 0 ? def : AUTHOR_COPIES[0];
+    return { id: safe.id, type: safe.type, title: safe.title(ctx) };
+  }
   const g = goal > h ? Math.floor(goal) : h + 3;
   const pool = kind === 'recipe' ? RECIPE_COPIES : EMOTION_COPIES;
   // 只在「可惜/俏皮」两类里轮换，保证 A/B 可按类型归因；其余类型保留给后续实验
