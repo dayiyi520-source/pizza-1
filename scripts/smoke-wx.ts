@@ -1464,10 +1464,11 @@ console.log('\n[4] 趣味工坊：今日怪物理局');
     '今日怪物理局结算不写入本地三榜、只上报今日榜',
     `lb=${labCore.leaderboard.length}, cloud=${cloudSubmitCalls}`,
   );
+  (labCore as unknown as { isFirstRun: boolean }).isFirstRun = false;
   check(
-    labCore.labDailyTipShown === true && labCore.toastMessage.includes('独家配方'),
-    '今日怪物理局达 5 层结算后弹出独家配方轻提示',
-    labCore.toastMessage,
+    labCore.getResultBottomTip() === 'lab_daily',
+    '今日怪物理局达 5 层后结算卡底部固定显示工坊引导（替代原 toast）',
+    String(labCore.getResultBottomTip()),
   );
 
   adapter.destroy();
@@ -2644,6 +2645,20 @@ console.log('\n[7] 每周主题挑战 + 周榜');
   secondCore.score = 100;
   (secondCore as unknown as { finishGameOver(): void }).finishGameOver();
   check(previewEvents().length === 1, '非首局结算不再触发明日预告埋点');
+
+  // 结算卡底部提示条：首日预告 / 今日怪物理工坊引导，二者互斥共用同一位置
+  const tipCore = new GameCore(adapter);
+  tipCore.startClassicGame();
+  tipCore.confirmPreRunLoadout();
+  (tipCore as unknown as { isFirstRun: boolean }).isFirstRun = true;
+  check(tipCore.getResultBottomTip() === 'first_day', '首局底部提示为「首日预告」');
+  tipCore.isLabDailyRun = true;
+  tipCore.stack = Array.from({ length: 6 }, (_, i) => ({ id: i + 1 })) as never;
+  check(tipCore.getResultBottomTip() === 'first_day', '首局与今日怪物理同时满足时首日预告优先');
+  (tipCore as unknown as { isFirstRun: boolean }).isFirstRun = false;
+  check(tipCore.getResultBottomTip() === 'lab_daily', '非首局今日怪物理达 5 层显示工坊引导');
+  tipCore.stack = Array.from({ length: 4 }, (_, i) => ({ id: i + 1 })) as never;
+  check(tipCore.getResultBottomTip() === null, '今日怪物理不足 5 层不显示底部提示');
 
   // 方案 C：首单必给 2 护盾，非首单随机 ×1
   adapter.saveData('pizza_tower_daily_state_v1', '');

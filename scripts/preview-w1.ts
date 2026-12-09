@@ -117,3 +117,27 @@ console.log(`\n  ✓ ${name}`);
 console.log('  firstRunNearMissText =', core.firstRunNearMissText);
 console.log('  first_day_preview_shown 埋点已触发 =', core.firstDayPreviewShown);
 console.log('  first_run 标记已写入 =', storage.get('pizza_tower_first_run_v1'));
+
+// --- 3) 今日怪物理结算：底部固定工坊引导条 ---
+const labCore = new GameCore(adapter);
+labCore.startTodayLabRecipe();
+labCore.stack = Array.from({ length: 8 }, (_, i): StackedPizza => {
+  const flavor = PIZZA_FLAVORS[i % PIZZA_FLAVORS.length];
+  return {
+    id: i + 1, flavorIndex: i % PIZZA_FLAVORS.length,
+    localOffset: Math.sin(i * 0.7) * 3, localY: 508 - i * 18,
+    width: flavor.width, mass: flavor.mass, isPerfect: i % 3 !== 0,
+    squash: 0.16, squashVel: 0, localTilt: 0, localTiltVel: 0, targetTilt: 0,
+    fallX: 0, fallY: 0, fallVx: 0, fallVy: 0, fallRot: 0, fallVRot: 0,
+  };
+});
+labCore.score = 210;
+(labCore as unknown as { isFirstRun: boolean }).isFirstRun = false;
+(labCore as unknown as { isLabDailyRun: boolean }).isLabDailyRun = true;
+(labCore as unknown as { finishGameOver(reason?: string): void }).finishGameOver();
+const labRenderer = new GameRenderer(adapter, labCore, resources);
+labRenderer.render();
+const labName = 'w1-lab-daily-tip-320.png';
+fs.writeFileSync(path.join(OUT, labName), await mainCanvas.toBuffer('png'));
+console.log(`\n  ✓ ${labName}`);
+console.log('  底部提示类型 =', labCore.getResultBottomTip());

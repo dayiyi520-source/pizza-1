@@ -1091,7 +1091,6 @@ export class GameCore {
   public dailyLabBest = 0;
   /** 今日怪物理局本地游玩记录（独立于 dailyState） */
   public labDaily: { date: string; plays: number } = { date: '', plays: 0 };
-  public labDailyTipShown = false;
 
   /** 每周主题挑战标记与本地存档（完全独立于三榜与每日订单） */
   public isWeeklyRun = false;
@@ -3568,6 +3567,16 @@ export class GameCore {
     return !this.dailyState.lastCompletedDate;
   }
 
+  /**
+   * 结算卡底部提示条类型：首日预告 或 今日怪物理的工坊引导，二者共用同一位置、互斥显示。
+   * 首日预告优先（新玩家首局若直接玩今日怪物理，也先看预告）。
+   */
+  public getResultBottomTip(): 'first_day' | 'lab_daily' | null {
+    if (this.isFirstRun) return 'first_day';
+    if (this.isLabDailyRun && this.stack.length >= 5) return 'lab_daily';
+    return null;
+  }
+
   public claimDailyChallengeReward(): BoosterType | null {
     this.ensureDailyStateDate();
     if (this.dailyState.claimed) return null;
@@ -5695,11 +5704,6 @@ export class GameCore {
           );
         }
       }
-    }
-
-    if (this.isLabDailyRun && this.stack.length >= 5 && !this.labDailyTipShown) {
-      this.labDailyTipShown = true;
-      this.showToast('想自己调一张配方？进独家配方', 3.5);
     }
 
     if (this.score >= this.bestScore && this.score > 0) {

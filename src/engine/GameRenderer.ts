@@ -5842,10 +5842,9 @@ export class GameRenderer {
 
     const canRevive = !this.core.revivedThisRun && this.core.stack.length >= 1;
     const verdict = this.core.getChallengeVerdict();
-    // W1 留存改造：首局结算卡底部加「明日订单预告」条，仅占 16px 额外高度。
-    const showFirstDayPreview = this.core.isFirstRun;
-    const extraHeight =
-      (canRevive ? 52 : 0) + (verdict ? 44 : 0) + (showFirstDayPreview ? 16 : 0);
+    // W1 留存改造：结算卡底部提示条（首日预告 / 今日怪物理工坊引导），共用同一位置、互斥显示，仅占 16px 额外高度。
+    const bottomTip = this.core.getResultBottomTip();
+    const extraHeight = (canRevive ? 52 : 0) + (verdict ? 44 : 0) + (bottomTip ? 16 : 0);
 
     ctx.save();
     this.fillViewport(ctx, 'rgba(15, 8, 4, 0.74)');
@@ -6136,20 +6135,24 @@ export class GameRenderer {
     });
     btnY += 52;
 
-    if (showFirstDayPreview) {
-      const previewH = 40;
-      const previewY = my + mh - previewH - 8;
-      roundRectPath(ctx, mx + 24, previewY, mw - 48, previewH, 10);
+    if (bottomTip) {
+      const tipH = 40;
+      const tipY = my + mh - tipH - 8;
+      roundRectPath(ctx, mx + 24, tipY, mw - 48, tipH, 10);
       ctx.fillStyle = 'rgba(253, 224, 71, 0.09)';
       ctx.fill();
       ctx.lineWidth = 1;
       ctx.strokeStyle = 'rgba(253, 224, 71, 0.4)';
       ctx.stroke();
+      const tipLines =
+        bottomTip === 'first_day'
+          ? ['明早 0 点有今日订单', '首单通关送 2 个护盾 · 明天见']
+          : ['想自己调一张配方？', '去趣味工坊 → 独家配方'];
       drawFittedText(
         ctx,
-        '明早 0 点有今日订单',
+        tipLines[0],
         cx,
-        previewY + 15,
+        tipY + 15,
         mw - 64,
         '800 12px system-ui, "PingFang SC", sans-serif',
         '#FDE047',
@@ -6157,26 +6160,12 @@ export class GameRenderer {
       );
       drawFittedText(
         ctx,
-        '首单通关送 2 个护盾 · 明天见',
+        tipLines[1],
         cx,
-        previewY + 30,
+        tipY + 30,
         mw - 64,
         '600 10px system-ui, "PingFang SC", sans-serif',
         '#FCD34D',
-        'center',
-      );
-    }
-
-    if (this.core.isLabDailyRun && this.core.stack.length >= 5) {
-      const tipY = Math.min(LOGICAL_HEIGHT - 16, my + mh + 16);
-      drawFittedText(
-        ctx,
-        '想自己调一张配方？去趣味工坊 → 独家配方',
-        cx,
-        tipY,
-        w - 36,
-        '800 11.5px system-ui, "PingFang SC", sans-serif',
-        '#FDE047',
         'center',
       );
     }
