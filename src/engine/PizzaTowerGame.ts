@@ -156,6 +156,7 @@ export class PizzaTowerGame {
       this.platform.cancelFrame(this.frameId);
       this.frameId = 0;
     }
+    this.core.destroy();
     this.unsubscribes.forEach((u) => u());
     this.unsubscribes = [];
   }

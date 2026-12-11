@@ -10,6 +10,8 @@
  *   { action: 'labLike', code }
  *   { action: 'labPlay', code }
  *   { action: 'labSeedOfficial', seedKey }  // 一次性写入官方 20 条精选
+ *   { action: 'loadSave' }                  // 拉取当前 OPENID 的跨设备云端存档
+ *   { action: 'saveProfile', save }         // 合并并持久化当前 OPENID 的云端存档
  *
  * 身份：云函数上下文 OPENID，客户端只上报匿名代号与成绩，不读取头像昵称。
  * 安全：按 (OPENID, category[, weekKey]) 每人每榜保留一条个人最好成绩；客户端分数由云函数做上限裁剪。
@@ -29,10 +31,12 @@ const _ = db.command;
 
 const COLLECTION = 'pizza_rank_v1';
 const LAB_COLLECTION = 'pizza_lab_codes_v1';
+const SAVE_COLLECTION = 'pizza_player_save_v1';
 const MAX_SCORE = 1000000;
 const MAX_HEIGHT = 10000;
 const MAX_STAGE = 60;
 const MAX_STARS = 180;
+const MAX_BOOSTER_STOCK = 99;
 const MAX_LAB_COUNT = 10000000;
 // 同一玩家对同一码的防抖；挑战次数按“每次开局”累计，不做每分钟 1 次限制。
 const PLAY_RATE_LIMIT_MS = 5 * 1000;
@@ -46,6 +50,7 @@ const OFFICIAL_SEED_KEY = process.env.OFFICIAL_SEED_KEY || 'pizza-official-2026'
 
 let ensurePromise = null;
 let ensureLabPromise = null;
+let ensureSavePromise = null;
 
 function ensureCollection() {
   if (!ensurePromise) {
@@ -72,6 +77,18 @@ function ensureLabCollection() {
   return ensureLabPromise;
 }
 
+function ensureSaveCollection() {
+  if (!ensureSavePromise) {
+    ensureSavePromise = db
+      .createCollection(SAVE_COLLECTION)
+      .catch((err) => {
+        const msg = String((err && err.message) || err || '');
+        if (!/exist|already/i.test(msg)) console.warn('[pizzaRank] createSaveCollection', msg);
+      });
+  }
+  return ensureSavePromise;
+}
+
 /**
  * 确定性文档 ID：
  * - 三榜按 (openid, category) 唯一；
@@ -89,6 +106,10 @@ function deterministicDocId(openid, category, weekKey, dailyKey) {
 
 function labDocId(code) {
   return crypto.createHash('md5').update(`lab_${code}`).digest('hex');
+}
+
+function saveDocId(openid) {
+  return crypto.createHash('md5').update(`save_${openid}`).digest('hex');
 }
 
 function clampInt(value, min, max) {
@@ -282,6 +303,367 @@ async function seedOfficialActive(currentWeek) {
   return count;
 }
 
+function clampNum(value, min, max, fallback) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+function cleanSkinOrTitleId(value) {
+  const s = String(value || '').trim().toLowerCase();
+  return /^[a-z0-9_]{1,24}$/.test(s) ? s : '';
+}
+
+function sanitizeSavePhysics(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  return {
+    gravity: clampNum(src.gravity, 0.55, 2.4, 1.2),
+    wobbleSpeed: clampNum(src.wobbleSpeed, 1.2, 3.8, 2.0),
+    wobbleRange: clampNum(src.wobbleRange, 70, 130, 100),
+    friction: clampNum(src.friction, 0.45, 1.5, 1.0),
+    bounciness: clampNum(src.bounciness, 0.05, 0.55, 0.2),
+    windMax: clampNum(src.windMax, 0, 120, 0),
+    platterMoveAmp: clampNum(src.platterMoveAmp, 0, 36, 0),
+    labMode: clampInt(src.labMode == null ? 0 : src.labMode, 0, 3),
+  };
+}
+
+function sanitizeBoosterBag(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  return {
+    shield: clampInt(src.shield, 0, MAX_BOOSTER_STOCK),
+    honey: clampInt(src.honey, 0, MAX_BOOSTER_STOCK),
+    glaze: clampInt(src.glaze, 0, MAX_BOOSTER_STOCK),
+    magnet: clampInt(src.magnet, 0, MAX_BOOSTER_STOCK),
+  };
+}
+
+function sanitizeCloudSave(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const stageProgress = {};
+  const rawStages = src.stageProgress && typeof src.stageProgress === 'object' ? src.stageProgress : {};
+  for (let id = 1; id <= MAX_STAGE; id += 1) {
+    const item = rawStages[id] || rawStages[String(id)];
+    if (!item || typeof item !== 'object') continue;
+    const unlocked = id === 1 ? true : Boolean(item.unlocked);
+    const stars = clampInt(item.stars, 0, 3);
+    const bestScore = clampInt(item.bestScore, 0, MAX_SCORE);
+    const bestHeight = clampInt(item.bestHeight, 0, MAX_HEIGHT);
+    if (unlocked || stars > 0 || bestScore > 0 || bestHeight > 0) {
+      stageProgress[id] = { unlocked, stars, bestScore, bestHeight };
+    }
+  }
+  if (!stageProgress[1]) {
+    stageProgress[1] = { unlocked: true, stars: 0, bestScore: 0, bestHeight: 0 };
+  }
+
+  const rawFlavors = Array.isArray(src.unlockedFlavors) ? src.unlockedFlavors.slice(0, 32) : [];
+  const unlockedFlavors = rawFlavors.map((v) => Boolean(v));
+
+  const unlockedPizzaSkins = { classic: true };
+  const rawSkins = src.unlockedPizzaSkins && typeof src.unlockedPizzaSkins === 'object' ? src.unlockedPizzaSkins : {};
+  for (const [k, v] of Object.entries(rawSkins).slice(0, 16)) {
+    const id = cleanSkinOrTitleId(k);
+    if (id && v) unlockedPizzaSkins[id] = true;
+  }
+  const reqSkin = cleanSkinOrTitleId(src.selectedPizzaSkin) || 'classic';
+  const selectedPizzaSkin = unlockedPizzaSkins[reqSkin] ? reqSkin : 'classic';
+
+  const rawTitles = Array.isArray(src.unlockedTitleIds) ? src.unlockedTitleIds : [];
+  const unlockedTitleIds = Array.from(
+    new Set(rawTitles.map((id) => cleanSkinOrTitleId(id)).filter(Boolean)),
+  ).slice(0, 16);
+
+  const rawSignin = src.signinState && typeof src.signinState === 'object' ? src.signinState : {};
+  const cycleCheckedDays = Array.isArray(rawSignin.cycleCheckedDays)
+    ? Array.from(
+        new Set(
+          rawSignin.cycleCheckedDays
+            .map((n) => Math.floor(Number(n)))
+            .filter((n) => n >= 1 && n <= 7),
+        ),
+      ).sort((a, b) => a - b)
+    : [];
+  const cycleMissedDay =
+    typeof rawSignin.cycleMissedDay === 'number' &&
+    rawSignin.cycleMissedDay >= 1 &&
+    rawSignin.cycleMissedDay <= 7
+      ? Math.floor(rawSignin.cycleMissedDay)
+      : undefined;
+  const cycleTodayDay =
+    typeof rawSignin.cycleTodayDay === 'number' &&
+    rawSignin.cycleTodayDay >= 0 &&
+    rawSignin.cycleTodayDay <= 7
+      ? Math.floor(rawSignin.cycleTodayDay)
+      : 1;
+  const brokenStreak =
+    typeof rawSignin.brokenStreak === 'number' && rawSignin.brokenStreak > 0
+      ? clampInt(rawSignin.brokenStreak, 1, 3650)
+      : undefined;
+  const signinState = {
+    date: cleanDailyKey(rawSignin.date),
+    streakDays: clampInt(rawSignin.streakDays, 0, 3650),
+    lastCheckDate: cleanDailyKey(rawSignin.lastCheckDate),
+    claimedToday: Boolean(rawSignin.claimedToday),
+    totalSignins: clampInt(rawSignin.totalSignins, 0, 36500),
+    makeupDate: cleanDailyKey(rawSignin.makeupDate) || undefined,
+    cycleCheckedDays,
+    cycleMissedDay,
+    cycleTodayDay,
+    brokenStreak,
+  };
+
+  const rawBoosterDaily = src.boosterDaily && typeof src.boosterDaily === 'object' ? src.boosterDaily : {};
+  const boosterDaily = {
+    date: cleanDailyKey(rawBoosterDaily.date),
+    freeGranted: Boolean(rawBoosterDaily.freeGranted),
+    adCounts: sanitizeBoosterBag(rawBoosterDaily.adCounts),
+  };
+
+  const rawDaily = src.dailyState && typeof src.dailyState === 'object' ? src.dailyState : {};
+  const dailyState = {
+    date: cleanDailyKey(rawDaily.date),
+    claimed: Boolean(rawDaily.claimed),
+    streakDays: clampInt(rawDaily.streakDays, 0, 3650),
+    lastCompletedDate: cleanDailyKey(rawDaily.lastCompletedDate),
+  };
+
+  const rawWeekly = src.weeklyState && typeof src.weeklyState === 'object' ? src.weeklyState : {};
+  const weeklyRecords = (Array.isArray(rawWeekly.records) ? rawWeekly.records : [])
+    .filter((r) => r && cleanWeekKey(r.weekKey))
+    .slice(-16)
+    .map((r) => ({
+      weekKey: cleanWeekKey(r.weekKey),
+      score: clampInt(r.score, 0, MAX_SCORE),
+      height: clampInt(r.height, 0, MAX_HEIGHT),
+      modeName: cleanModeName(r.modeName, 'WEEKLY'),
+      timestamp: Math.max(0, Math.floor(Number(r.timestamp) || 0)),
+    }));
+  const weeklyState = {
+    weekKey: cleanWeekKey(rawWeekly.weekKey),
+    plays: clampInt(rawWeekly.plays, 0, 100000),
+    bestScore: clampInt(rawWeekly.bestScore, 0, MAX_SCORE),
+    bestHeight: clampInt(rawWeekly.bestHeight, 0, MAX_HEIGHT),
+    records: weeklyRecords,
+  };
+
+  const seenChapterStories = Array.from(
+    new Set(
+      (Array.isArray(src.seenChapterStories) ? src.seenChapterStories : [])
+        .map((n) => Math.floor(Number(n)))
+        .filter((n) => n >= 0 && n < 20),
+    ),
+  ).sort((a, b) => a - b);
+
+  const records = (Array.isArray(src.records) ? src.records : [])
+    .filter((e) => e && typeof e === 'object')
+    .slice(0, 60)
+    .map((e) => ({
+      id: String(e.id || '').slice(0, 40) || `${Math.floor(Number(e.timestamp) || 0)}_${clampInt(e.score, 0, MAX_SCORE)}`,
+      modeName: String(e.modeName || '').replace(/[\r\n\t]/g, ' ').trim().slice(0, 24) || '经典冲分',
+      challengeCode: String(e.challengeCode || '').trim().slice(0, 24),
+      score: clampInt(e.score, 0, MAX_SCORE),
+      height: clampInt(e.height, 0, MAX_HEIGHT),
+      maxCombo: clampInt(e.maxCombo, 0, MAX_HEIGHT),
+      accuracyPct: clampInt(e.accuracyPct, 0, 100),
+      timestamp: Math.max(0, Math.floor(Number(e.timestamp) || 0)),
+    }));
+
+  const rawProfile = src.chefProfile && typeof src.chefProfile === 'object' ? src.chefProfile : {};
+  const chefProfile = {
+    joinedAt: Math.max(0, Math.floor(Number(rawProfile.joinedAt) || 0)),
+    chefNo: clampInt(rawProfile.chefNo, 0, 9999999),
+  };
+
+  const rawPrefs = src.prefs && typeof src.prefs === 'object' ? src.prefs : {};
+  return {
+    version: 1,
+    updatedAt: Math.max(0, Math.floor(Number(src.updatedAt) || 0)),
+    playerAlias: cleanAlias(src.playerAlias),
+    chefProfile,
+    stageProgress,
+    unlockedFlavors,
+    selectedPizzaSkin,
+    unlockedPizzaSkins,
+    unlockedTitleIds,
+    signinState,
+    boosters: sanitizeBoosterBag(src.boosters),
+    boosterDaily,
+    dailyState,
+    weeklyState,
+    seenChapterStories,
+    records,
+    customConfig: sanitizeSavePhysics(src.customConfig),
+    prefs: {
+      highContrast: Boolean(rawPrefs.highContrast),
+      reducedMotion: Boolean(rawPrefs.reducedMotion),
+    },
+    firstRunCompleted: Boolean(src.firstRunCompleted),
+  };
+}
+
+function signinProgressRank(s) {
+  return [
+    clampInt(s && s.totalSignins, 0, 36500),
+    cleanDailyKey(s && s.lastCheckDate),
+    s && s.claimedToday ? 1 : 0,
+    s && s.makeupDate ? 1 : 0,
+    clampInt(s && s.streakDays, 0, 3650),
+    Array.isArray(s && s.cycleCheckedDays) ? s.cycleCheckedDays.length : 0,
+  ];
+}
+
+function compareSigninProgress(a, b) {
+  const ra = signinProgressRank(a);
+  const rb = signinProgressRank(b);
+  for (let i = 0; i < ra.length; i += 1) {
+    if (ra[i] !== rb[i]) return ra[i] > rb[i] ? 1 : -1;
+  }
+  return 0;
+}
+
+function mergeCloudSaves(a, b) {
+  const newer = (b.updatedAt || 0) >= (a.updatedAt || 0) ? b : a;
+  const older = newer === b ? a : b;
+
+  // 1. 闯关进度：取各关最高解锁/星数/分数/层数
+  const stageProgress = {};
+  for (let id = 1; id <= MAX_STAGE; id += 1) {
+    const sa = a.stageProgress[id];
+    const sb = b.stageProgress[id];
+    if (!sa && !sb && id > 1) continue;
+    const prevStars = Math.max(sa ? sa.stars : 0, sb ? sb.stars : 0);
+    stageProgress[id] = {
+      unlocked: id === 1 ? true : Boolean((sa && sa.unlocked) || (sb && sb.unlocked)),
+      stars: prevStars,
+      bestScore: Math.max(sa ? sa.bestScore : 0, sb ? sb.bestScore : 0),
+      bestHeight: Math.max(sa ? sa.bestHeight : 0, sb ? sb.bestHeight : 0),
+    };
+  }
+  for (let id = 1; id < MAX_STAGE; id += 1) {
+    if (stageProgress[id] && stageProgress[id].stars > 0) {
+      const next = stageProgress[id + 1] || { unlocked: false, stars: 0, bestScore: 0, bestHeight: 0 };
+      stageProgress[id + 1] = { ...next, unlocked: true };
+    }
+  }
+
+  // 2. 风味图鉴 / 外观 / 称号 / 章节故事：取并集
+  const flavorLen = Math.max(a.unlockedFlavors.length, b.unlockedFlavors.length);
+  const unlockedFlavors = [];
+  for (let i = 0; i < flavorLen; i += 1) {
+    unlockedFlavors.push(Boolean(a.unlockedFlavors[i] || b.unlockedFlavors[i]));
+  }
+
+  const unlockedPizzaSkins = { classic: true, ...a.unlockedPizzaSkins, ...b.unlockedPizzaSkins };
+  const selectedPizzaSkin = unlockedPizzaSkins[newer.selectedPizzaSkin]
+    ? newer.selectedPizzaSkin
+    : unlockedPizzaSkins[older.selectedPizzaSkin]
+      ? older.selectedPizzaSkin
+      : 'classic';
+
+  const unlockedTitleIds = Array.from(new Set([...a.unlockedTitleIds, ...b.unlockedTitleIds])).slice(0, 16);
+  const seenChapterStories = Array.from(
+    new Set([...a.seenChapterStories, ...b.seenChapterStories]),
+  ).sort((x, y) => x - y);
+
+  // 3. 签到：选进度更领先的一方
+  const signinState = compareSigninProgress(b.signinState, a.signinState) >= 0 ? b.signinState : a.signinState;
+
+  // 4. 每日订单
+  let dailyState;
+  const maxComp =
+    (b.dailyState.lastCompletedDate || '') >= (a.dailyState.lastCompletedDate || '')
+      ? b.dailyState.lastCompletedDate || ''
+      : a.dailyState.lastCompletedDate || '';
+  if (a.dailyState.date && a.dailyState.date === b.dailyState.date) {
+    dailyState = {
+      date: a.dailyState.date,
+      claimed: Boolean(a.dailyState.claimed || b.dailyState.claimed),
+      streakDays: Math.max(a.dailyState.streakDays || 0, b.dailyState.streakDays || 0),
+      lastCompletedDate: maxComp,
+    };
+  } else {
+    const dNew = (b.dailyState.date || '') >= (a.dailyState.date || '') ? b.dailyState : a.dailyState;
+    dailyState = { ...dNew, lastCompletedDate: maxComp || dNew.lastCompletedDate || '' };
+  }
+
+  // 5. 每周主题记录
+  const weeklyMap = new Map();
+  for (const r of [...a.weeklyState.records, ...b.weeklyState.records]) {
+    const key = `${r.weekKey}|${r.timestamp}|${r.score}|${r.height}`;
+    if (!weeklyMap.has(key)) weeklyMap.set(key, r);
+  }
+  const mergedWeeklyRecords = Array.from(weeklyMap.values())
+    .sort((x, y) => y.score - x.score || y.height - x.height)
+    .slice(0, 16);
+  const currWk = (b.weeklyState.weekKey || '') >= (a.weeklyState.weekKey || '') ? b.weeklyState : a.weeklyState;
+  const weeklyState =
+    a.weeklyState.weekKey && a.weeklyState.weekKey === b.weeklyState.weekKey
+      ? {
+          weekKey: a.weeklyState.weekKey,
+          plays: Math.max(a.weeklyState.plays || 0, b.weeklyState.plays || 0),
+          bestScore: Math.max(a.weeklyState.bestScore || 0, b.weeklyState.bestScore || 0),
+          bestHeight: Math.max(a.weeklyState.bestHeight || 0, b.weeklyState.bestHeight || 0),
+          records: mergedWeeklyRecords,
+        }
+      : { ...currWk, records: mergedWeeklyRecords };
+
+  // 6. 个人战绩合并
+  const recMap = new Map();
+  for (const r of [...a.records, ...b.records]) {
+    const k = `${r.modeName}|${r.challengeCode}|${r.score}|${r.height}|${r.timestamp}`;
+    if (!recMap.has(k)) recMap.set(k, r);
+  }
+  const records = Array.from(recMap.values())
+    .sort((x, y) => y.score - x.score || y.height - x.height)
+    .slice(0, 60);
+
+  // 7. 道具与广告日限额
+  let boosterDaily = newer.boosterDaily;
+  if (a.boosterDaily.date && a.boosterDaily.date === b.boosterDaily.date) {
+    boosterDaily = {
+      date: a.boosterDaily.date,
+      freeGranted: Boolean(a.boosterDaily.freeGranted || b.boosterDaily.freeGranted),
+      adCounts: {
+        shield: Math.max(a.boosterDaily.adCounts.shield || 0, b.boosterDaily.adCounts.shield || 0),
+        honey: Math.max(a.boosterDaily.adCounts.honey || 0, b.boosterDaily.adCounts.honey || 0),
+        glaze: Math.max(a.boosterDaily.adCounts.glaze || 0, b.boosterDaily.adCounts.glaze || 0),
+        magnet: Math.max(a.boosterDaily.adCounts.magnet || 0, b.boosterDaily.adCounts.magnet || 0),
+      },
+    };
+  }
+
+  // 8. 厨师身份保留最早加入时间
+  const aJoined = a.chefProfile && a.chefProfile.joinedAt > 0 ? a.chefProfile.joinedAt : Number.MAX_SAFE_INTEGER;
+  const bJoined = b.chefProfile && b.chefProfile.joinedAt > 0 ? b.chefProfile.joinedAt : Number.MAX_SAFE_INTEGER;
+  const identityOwner = aJoined <= bJoined ? a : b;
+
+  return {
+    version: 1,
+    updatedAt: Math.max(a.updatedAt || 0, b.updatedAt || 0),
+    playerAlias: identityOwner.playerAlias || newer.playerAlias,
+    chefProfile:
+      identityOwner.chefProfile && identityOwner.chefProfile.joinedAt > 0
+        ? identityOwner.chefProfile
+        : newer.chefProfile,
+    stageProgress,
+    unlockedFlavors,
+    selectedPizzaSkin,
+    unlockedPizzaSkins,
+    unlockedTitleIds,
+    signinState,
+    boosters: newer.boosters,
+    boosterDaily,
+    dailyState,
+    weeklyState,
+    seenChapterStories,
+    records,
+    customConfig: newer.customConfig,
+    prefs: newer.prefs,
+    firstRunCompleted: Boolean(a.firstRunCompleted || b.firstRunCompleted),
+  };
+}
+
 exports.main = async (event = {}) => {
   try {
     // 定时触发器：每周一自动激活当前周官方内容，无需手动执行 seed
@@ -295,6 +677,71 @@ exports.main = async (event = {}) => {
     if (!openid) return { error: '无法识别玩家身份' };
 
     const action = String(event.action || '');
+
+    if (action === 'loadSave') {
+      await ensureSaveCollection();
+      const saveCol = db.collection(SAVE_COLLECTION);
+      const docId = saveDocId(openid);
+      let doc = null;
+      try {
+        const res = await saveCol.doc(docId).get();
+        if (res && res.data) doc = Array.isArray(res.data) ? res.data[0] : res.data;
+      } catch {
+        // doc may not exist yet; try fallback query below
+      }
+      if (!doc) {
+        const existing = await saveCol.where({ openid }).limit(1).get();
+        doc = existing.data && existing.data[0];
+      }
+      if (!doc) {
+        return { ok: true, found: false, save: null };
+      }
+      return { ok: true, found: true, save: sanitizeCloudSave(doc) };
+    }
+
+    if (action === 'saveProfile') {
+      if (!event.save || typeof event.save !== 'object') {
+        return { error: '存档格式无效' };
+      }
+      await ensureSaveCollection();
+      const saveCol = db.collection(SAVE_COLLECTION);
+      const docId = saveDocId(openid);
+      const incoming = sanitizeCloudSave(event.save);
+      const now = Date.now();
+      incoming.updatedAt = Math.max(now, incoming.updatedAt || 0);
+
+      let old = null;
+      try {
+        const res = await saveCol.doc(docId).get();
+        if (res && res.data) old = Array.isArray(res.data) ? res.data[0] : res.data;
+      } catch {
+        // doc may not exist yet
+      }
+      if (!old) {
+        const existing = await saveCol.where({ openid }).limit(1).get();
+        old = existing.data && existing.data[0];
+      }
+
+      const merged = old ? mergeCloudSaves(sanitizeCloudSave(old), incoming) : incoming;
+      merged.updatedAt = Math.max(now, merged.updatedAt || 0);
+
+      const record = {
+        ...merged,
+        openid,
+        createdAt: old && Number(old.createdAt) > 0 ? Number(old.createdAt) : now,
+      };
+      try {
+        await saveCol.doc(docId).set({ data: record });
+      } catch (err) {
+        console.warn('[pizzaRank] saveProfile set fallback', String((err && err.message) || err || ''));
+        if (old && old._id) {
+          await saveCol.doc(old._id).update({ data: record });
+        } else {
+          await saveCol.add({ data: record });
+        }
+      }
+      return { ok: true, save: merged };
+    }
 
     if (action === 'dailyChallengeSeed') {
       const now = Date.now();

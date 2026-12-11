@@ -25,8 +25,10 @@ import { pickShareCopy, ShareCopy, ShareCopyKind } from './shareCopy';
 import { ANALYTICS_DEBUG, GAME_VERSION, WX_GAME_CLUB_OPENLINK } from './wxConfig';
 import {
   CloudLeaderboard,
+  CloudLoadSaveResult,
   CloudRankCategory,
   CloudRankResult,
+  CloudSaveProfileResult,
   CloudScorePayload,
   CloudSubmitResult,
   DailyChallengeSeedResult,
@@ -36,13 +38,16 @@ import {
   LabPlayResult,
   LabPublishResult,
   LabTopResult,
+  PlayerCloudSave,
 } from './CloudLeaderboard';
 
 export { SOUND_NAMES } from './AudioEngine';
 export type { SoundName, SoundOptions } from './AudioEngine';
 export type { AdPlacement, AdResult, InterstitialScene, WebAdHandler } from './AdService';
 export type {
+  CloudLoadSaveResult,
   CloudRankResult,
+  CloudSaveProfileResult,
   CloudScorePayload,
   CloudSubmitResult,
   DailyChallengeSeedResult,
@@ -52,6 +57,7 @@ export type {
   LabPlayResult,
   LabPublishResult,
   LabTopResult,
+  PlayerCloudSave,
 } from './CloudLeaderboard';
 export { WX_AD_UNITS, WX_GAME_CLUB_OPENLINK } from './wxConfig';
 
@@ -209,6 +215,8 @@ export interface IPlatformAdapter {
   cloudLabLike(code: string): Promise<LabLikeResult>;
   cloudLabPlay(code: string): Promise<LabPlayResult>;
   cloudLabHeight(code: string, height: number): Promise<LabHeightResult>;
+  cloudLoadSave(): Promise<CloudLoadSaveResult>;
+  cloudSaveProfile(save: PlayerCloudSave): Promise<CloudSaveProfileResult>;
   readLocalLikedLabCodes(): Set<string>;
   playSound(name: SoundName, options?: SoundOptions): void;
   setMuted(muted: boolean): void;
@@ -998,6 +1006,14 @@ export class PlatformAdapter implements IPlatformAdapter {
 
   public cloudLabHeight(code: string, height: number): Promise<LabHeightResult> {
     return this.cloud.labHeight(code, height);
+  }
+
+  public cloudLoadSave(): Promise<CloudLoadSaveResult> {
+    return this.cloud.loadSave();
+  }
+
+  public cloudSaveProfile(save: PlayerCloudSave): Promise<CloudSaveProfileResult> {
+    return this.cloud.saveProfile(save);
   }
 
   public readLocalLikedLabCodes(): Set<string> {

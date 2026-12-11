@@ -142,6 +142,94 @@ export interface CloudStorageLike {
   set(key: string, value: string): void;
 }
 
+export interface PlayerCloudSave {
+  version: number;
+  updatedAt: number;
+  playerAlias: string;
+  chefProfile: { joinedAt: number; chefNo: number };
+  stageProgress: Record<
+    number,
+    { unlocked: boolean; stars: number; bestScore: number; bestHeight: number }
+  >;
+  unlockedFlavors: boolean[];
+  selectedPizzaSkin: string;
+  unlockedPizzaSkins: Record<string, boolean>;
+  unlockedTitleIds: string[];
+  signinState: {
+    date: string;
+    streakDays: number;
+    lastCheckDate: string;
+    claimedToday: boolean;
+    totalSignins: number;
+    makeupDate?: string;
+    cycleCheckedDays?: number[];
+    cycleMissedDay?: number;
+    cycleTodayDay?: number;
+    brokenStreak?: number;
+  };
+  boosters: { shield: number; honey: number; glaze: number; magnet: number };
+  boosterDaily: {
+    date: string;
+    freeGranted: boolean;
+    adCounts: { shield: number; honey: number; glaze: number; magnet: number };
+  };
+  dailyState: {
+    date: string;
+    claimed: boolean;
+    streakDays: number;
+    lastCompletedDate: string;
+  };
+  weeklyState: {
+    weekKey: string;
+    plays: number;
+    bestScore: number;
+    bestHeight: number;
+    records: Array<{
+      weekKey: string;
+      score: number;
+      height: number;
+      modeName: string;
+      timestamp: number;
+    }>;
+  };
+  seenChapterStories: number[];
+  records: Array<{
+    id: string;
+    modeName: string;
+    challengeCode: string;
+    score: number;
+    height: number;
+    maxCombo: number;
+    accuracyPct: number;
+    timestamp: number;
+  }>;
+  customConfig: {
+    gravity: number;
+    wobbleSpeed: number;
+    wobbleRange: number;
+    friction: number;
+    bounciness: number;
+    windMax?: number;
+    platterMoveAmp?: number;
+    labMode?: number;
+  };
+  prefs: { highContrast: boolean; reducedMotion: boolean };
+  firstRunCompleted: boolean;
+}
+
+export interface CloudLoadSaveResult {
+  status: CloudRankStatus;
+  found: boolean;
+  save: PlayerCloudSave | null;
+  message?: string;
+}
+
+export interface CloudSaveProfileResult {
+  ok: boolean;
+  save?: PlayerCloudSave;
+  message?: string;
+}
+
 const CLOUD_ENV_PLACEHOLDER = 'REPLACE';
 const STORAGE_LAB_LOCAL_CODES = 'pizza_lab_local_codes_v1';
 const STORAGE_LAB_LIKED_CODES = 'pizza_lab_liked_v1';
@@ -331,6 +419,51 @@ export class CloudLeaderboard {
       myBestStage: typeof res.data.myBestStage === 'number' ? res.data.myBestStage : 0,
       myBestStars: typeof res.data.myBestStars === 'number' ? res.data.myBestStars : 0,
       total: typeof res.data.total === 'number' ? res.data.total : entries.length,
+    };
+  }
+
+  /** 拉取当前玩家（按 OPENID）的云端完整进度存档。 */
+  public async loadSave(): Promise<CloudLoadSaveResult> {
+    if (!this.ensureInit()) {
+      return {
+        status: 'disabled',
+        found: false,
+        save: null,
+        message: this.isConfigured() ? '云服务不可用' : '云存档未开通',
+      };
+    }
+    const res = await this.call<{ ok?: boolean; found?: boolean; save?: PlayerCloudSave | null }>({
+      action: 'loadSave',
+    });
+    if (!res.ok || !res.data) {
+      return { status: 'error', found: false, save: null, message: res.message };
+    }
+    const found = Boolean(res.data.found && res.data.save && typeof res.data.save === 'object');
+    return {
+      status: 'ok',
+      found,
+      save: found ? (res.data.save as PlayerCloudSave) : null,
+    };
+  }
+
+  /** 上报当前玩家完整存档到云端（云函数按 OPENID 执行防倒退合并）。 */
+  public async saveProfile(save: PlayerCloudSave): Promise<CloudSaveProfileResult> {
+    if (!this.ensureInit()) {
+      return {
+        ok: false,
+        message: this.isConfigured() ? '云服务不可用' : '云存档未开通',
+      };
+    }
+    const res = await this.call<{ ok?: boolean; save?: PlayerCloudSave }>({
+      action: 'saveProfile',
+      save,
+    });
+    if (!res.ok || !res.data || res.data.ok === false) {
+      return { ok: false, message: res.message };
+    }
+    return {
+      ok: true,
+      save: res.data.save,
     };
   }
 

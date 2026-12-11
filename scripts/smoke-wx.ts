@@ -2962,6 +2962,267 @@ console.log('\n[7] 每周主题挑战 + 周榜');
 }
 
 // ---------------------------------------------------------------------------
+// 10) 跨设备云存档（loadSave / saveProfile / 合并防覆盖）
+// ---------------------------------------------------------------------------
+
+console.log('\n[10] 跨设备云存档（loadSave / saveProfile / 合并防覆盖）');
+{
+  const now = new Date();
+  const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+
+  // 内存模拟云端存档库（按 action 分发 loadSave / saveProfile）
+  let cloudSaveDoc: Record<string, unknown> | null = {
+    version: 1,
+    updatedAt: Date.now() - 60_000,
+    playerAlias: 'XK7M',
+    chefProfile: { joinedAt: 1700000000000, chefNo: 888 },
+    stageProgress: {
+      1: { unlocked: true, stars: 3, bestScore: 2200, bestHeight: 14 },
+      2: { unlocked: true, stars: 2, bestScore: 1400, bestHeight: 16 },
+      3: { unlocked: true, stars: 3, bestScore: 1850, bestHeight: 18 },
+      4: { unlocked: true, stars: 1, bestScore: 980, bestHeight: 18 },
+      5: { unlocked: true, stars: 2, bestScore: 1200, bestHeight: 20 },
+      6: { unlocked: true, stars: 0, bestScore: 0, bestHeight: 0 },
+    },
+    unlockedFlavors: [true, true, false, false],
+    selectedPizzaSkin: 'spicy',
+    unlockedPizzaSkins: { classic: true, cheese: true, spicy: true, veggie: false },
+    unlockedTitleIds: ['steady', 'three'],
+    signinState: {
+      date: todayStr,
+      streakDays: 4,
+      lastCheckDate: todayStr,
+      claimedToday: true,
+      totalSignins: 5,
+      cycleCheckedDays: [1, 2, 3, 4],
+      cycleTodayDay: 4,
+    },
+    boosters: { shield: 3, honey: 2, glaze: 1, magnet: 0 },
+    boosterDaily: {
+      date: todayStr,
+      freeGranted: true,
+      adCounts: { shield: 1, honey: 0, glaze: 0, magnet: 0 },
+    },
+    dailyState: { date: todayStr, claimed: true, streakDays: 3, lastCompletedDate: todayStr },
+    weeklyState: { weekKey: '', plays: 2, bestScore: 1600, bestHeight: 22, records: [] },
+    seenChapterStories: [0],
+    records: [
+      {
+        id: 'cloud_rec_1',
+        modeName: '经典冲分',
+        challengeCode: 'CLASSIC',
+        score: 2600,
+        height: 29,
+        maxCombo: 12,
+        accuracyPct: 86,
+        timestamp: Date.now() - 86_400_000,
+      },
+    ],
+    customConfig: { gravity: 1.35, wobbleSpeed: 2.2, wobbleRange: 100, friction: 0.9, bounciness: 0.25 },
+    prefs: { highContrast: true, reducedMotion: false },
+    firstRunCompleted: true,
+  };
+  let loadSaveCalls = 0;
+  let saveProfileCalls = 0;
+
+  const harness = createWxHarness(profiles[0]);
+  (harness.api as Record<string, unknown>).cloud = {
+    init: () => {},
+    callFunction: (opts: { data?: { action?: string; save?: Record<string, unknown> } }) => {
+      const action = opts?.data?.action;
+      if (action === 'loadSave') {
+        loadSaveCalls += 1;
+        return Promise.resolve({
+          result: cloudSaveDoc
+            ? { ok: true, found: true, save: JSON.parse(JSON.stringify(cloudSaveDoc)) }
+            : { ok: true, found: false, save: null },
+        });
+      }
+      if (action === 'saveProfile') {
+        saveProfileCalls += 1;
+        cloudSaveDoc = JSON.parse(JSON.stringify(opts?.data?.save ?? null));
+        return Promise.resolve({
+          result: { ok: true, save: JSON.parse(JSON.stringify(cloudSaveDoc)) },
+        });
+      }
+      return Promise.resolve({ result: { ok: true } });
+    },
+  };
+  installWx(harness.api);
+
+  // 10.1 新设备/删除重进：空本地存储自动从云端恢复全部进度并弹出提示
+  const restoreAdapter = new PlatformAdapter();
+  const restoredCore = new GameCore(restoreAdapter);
+  await restoredCore.waitForCloudSync();
+  check(
+    loadSaveCalls === 1 &&
+      restoredCore.playerAlias === 'XK7M' &&
+      restoredCore.chefNumber === 888 &&
+      restoredCore.stageProgress[5]?.stars === 2 &&
+      restoredCore.stageProgress[6]?.unlocked === true &&
+      restoredCore.unlockedFlavors[0] === true &&
+      restoredCore.unlockedFlavors[1] === true &&
+      restoredCore.selectedPizzaSkin === 'spicy' &&
+      restoredCore.unlockedPizzaSkins.spicy === true &&
+      restoredCore.unlockedTitleIds.includes('three') &&
+      restoredCore.signinState.totalSignins === 5 &&
+      restoredCore.signinState.streakDays === 4 &&
+      restoredCore.boosters.shield === 3 &&
+      restoredCore.boosters.honey === 2 &&
+      restoredCore.highContrast === true &&
+      restoredCore.seenChapterStories.includes(0) &&
+      restoredCore.toastMessage.includes('云端恢复'),
+    '新设备/删游重进后自动拉取并恢复关卡、风味、外观、称号、签到与道具库存',
+    `alias=${restoredCore.playerAlias}, s5=${restoredCore.stageProgress[5]?.stars}, skin=${restoredCore.selectedPizzaSkin}, totalSignins=${restoredCore.signinState.totalSignins}, shield=${restoredCore.boosters.shield}, toast=${restoredCore.toastMessage}`,
+  );
+  check(
+    Boolean(restoreAdapter.loadData('pizza_tower_stages_v1')) &&
+      restoreAdapter.loadData('pizza_tower_alias_v1') === 'XK7M' &&
+      restoreAdapter.loadData('pizza_tower_skin_v1') === 'spicy',
+    '云端恢复后的状态同步写回本地存储，下次离线启动立即可读',
+    `stages=${Boolean(restoreAdapter.loadData('pizza_tower_stages_v1'))}, alias=${restoreAdapter.loadData('pizza_tower_alias_v1')}, skin=${restoreAdapter.loadData('pizza_tower_skin_v1')}`,
+  );
+
+  // 10.2 交互变更立即同步到云端（装备外观 / 领签到等）
+  const prevSaveCalls = saveProfileCalls;
+  restoredCore.selectPizzaSkin('cheese');
+  await new Promise((r) => setTimeout(r, 15));
+  check(
+    saveProfileCalls > prevSaveCalls &&
+      (cloudSaveDoc as { selectedPizzaSkin?: string } | null)?.selectedPizzaSkin === 'cheese',
+    '修改装备外观后自动触发 saveProfile 同步至云端',
+    `saveCalls=${saveProfileCalls}, cloudSkin=${(cloudSaveDoc as { selectedPizzaSkin?: string } | null)?.selectedPizzaSkin}`,
+  );
+  restoredCore.destroy();
+  restoreAdapter.destroy();
+
+  // 10.3 老玩家本地已有进度但云端为空（版本升级首次开启云存档）：自动上传迁移到云端
+  cloudSaveDoc = null;
+  const migrateHarness = createWxHarness(profiles[0]);
+  (migrateHarness.api as Record<string, unknown>).cloud = (harness.api as Record<string, unknown>).cloud;
+  const migrateSet = migrateHarness.api.setStorageSync as (k: string, v: string) => void;
+  migrateSet(
+    'pizza_tower_stages_v1',
+    JSON.stringify({
+      1: { unlocked: true, stars: 3, bestScore: 1500, bestHeight: 12 },
+      2: { unlocked: true, stars: 0, bestScore: 0, bestHeight: 0 },
+    }),
+  );
+  migrateSet('pizza_tower_first_run_v1', '1');
+  installWx(migrateHarness.api);
+  const migrateAdapter = new PlatformAdapter();
+  const migrateCore = new GameCore(migrateAdapter);
+  await migrateCore.waitForCloudSync();
+  check(
+    cloudSaveDoc !== null &&
+      (cloudSaveDoc as { stageProgress?: Record<number, { stars?: number }> }).stageProgress?.[1]?.stars === 3,
+    '老玩家升级后首次开启云存档时自动将本地已有进度上传迁移',
+  );
+  migrateCore.destroy();
+  migrateAdapter.destroy();
+
+  // 10.4 双向冲突合并：本地有第 6 关与「五日」称号，云端有第 1 关更高分、风味 2 与「火辣」外观
+  cloudSaveDoc = {
+    version: 1,
+    updatedAt: Date.now() - 5_000,
+    playerAlias: 'CLD1',
+    chefProfile: { joinedAt: 1690000000000, chefNo: 321 },
+    stageProgress: {
+      1: { unlocked: true, stars: 3, bestScore: 2800, bestHeight: 16 },
+      2: { unlocked: true, stars: 2, bestScore: 1100, bestHeight: 16 },
+    },
+    unlockedFlavors: [true, false, true],
+    selectedPizzaSkin: 'spicy',
+    unlockedPizzaSkins: { classic: true, spicy: true },
+    unlockedTitleIds: ['steady'],
+    signinState: {
+      date: todayStr,
+      streakDays: 3,
+      lastCheckDate: todayStr,
+      claimedToday: true,
+      totalSignins: 4,
+      cycleCheckedDays: [1, 2, 3],
+      cycleTodayDay: 3,
+    },
+    boosters: { shield: 1, honey: 1, glaze: 1, magnet: 1 },
+    boosterDaily: { date: todayStr, freeGranted: true, adCounts: { shield: 0, honey: 0, glaze: 0, magnet: 0 } },
+    dailyState: { date: todayStr, claimed: false, streakDays: 1, lastCompletedDate: '' },
+    weeklyState: { weekKey: '', plays: 0, bestScore: 0, bestHeight: 0, records: [] },
+    seenChapterStories: [0],
+    records: [],
+    customConfig: { gravity: 1.2, wobbleSpeed: 2.0, wobbleRange: 100, friction: 1.0, bounciness: 0.2 },
+    prefs: { highContrast: false, reducedMotion: false },
+    firstRunCompleted: true,
+  };
+  const mergeHarness = createWxHarness(profiles[0]);
+  (mergeHarness.api as Record<string, unknown>).cloud = (harness.api as Record<string, unknown>).cloud;
+  const mergeSet = mergeHarness.api.setStorageSync as (k: string, v: string) => void;
+  mergeSet(
+    'pizza_tower_stages_v1',
+    JSON.stringify({
+      1: { unlocked: true, stars: 1, bestScore: 700, bestHeight: 12 },
+      6: { unlocked: true, stars: 2, bestScore: 1650, bestHeight: 20 },
+      7: { unlocked: true, stars: 0, bestScore: 0, bestHeight: 0 },
+    }),
+  );
+  mergeSet('pizza_tower_catalog_v2', JSON.stringify([false, false, false, true]));
+  mergeSet('pizza_tower_titles_v1', JSON.stringify(['fire']));
+  mergeSet(
+    'pizza_tower_signin_v1',
+    JSON.stringify({
+      date: todayStr,
+      streakDays: 5,
+      lastCheckDate: todayStr,
+      claimedToday: true,
+      totalSignins: 6,
+      cycleCheckedDays: [1, 2, 3, 4, 5],
+      cycleTodayDay: 5,
+    }),
+  );
+  installWx(mergeHarness.api);
+  const mergeAdapter = new PlatformAdapter();
+  const mergeCore = new GameCore(mergeAdapter);
+  await mergeCore.waitForCloudSync();
+  await new Promise((r) => setTimeout(r, 15));
+  check(
+    mergeCore.stageProgress[1]?.stars === 3 &&
+      mergeCore.stageProgress[1]?.bestScore === 2800 &&
+      mergeCore.stageProgress[6]?.stars === 2 &&
+      mergeCore.stageProgress[7]?.unlocked === true &&
+      mergeCore.unlockedFlavors[2] === true &&
+      mergeCore.unlockedFlavors[3] === true &&
+      mergeCore.unlockedPizzaSkins.spicy === true &&
+      mergeCore.unlockedTitleIds.includes('steady') &&
+      mergeCore.unlockedTitleIds.includes('fire') &&
+      mergeCore.signinState.totalSignins === 6 &&
+      (cloudSaveDoc as { stageProgress?: Record<number, { stars?: number }> }).stageProgress?.[6]?.stars === 2,
+    '离线/多端并发改动双向合并不丢失任何已解锁进度并回推云端',
+    JSON.stringify({
+      s1: mergeCore.stageProgress[1],
+      s6: mergeCore.stageProgress[6],
+      titles: mergeCore.unlockedTitleIds,
+      signins: mergeCore.signinState.totalSignins,
+    }),
+  );
+  mergeCore.destroy();
+  mergeAdapter.destroy();
+
+  // 10.5 云函数源码结构检查：确保 OPENID 隔离与 mergeCloudSaves / loadSave / saveProfile 完整存在
+  const fsMod = createRequire(import.meta.url)('node:fs') as {
+    readFileSync: (p: string, enc: string) => string;
+  };
+  const fnSrc = fsMod.readFileSync('wx/cloudfunctions/pizzaRank/index.js', 'utf8');
+  check(
+    fnSrc.includes("SAVE_COLLECTION = 'pizza_player_save_v1'") &&
+      fnSrc.includes("action === 'loadSave'") &&
+      fnSrc.includes("action === 'saveProfile'") &&
+      fnSrc.includes('function mergeCloudSaves(') &&
+      fnSrc.includes('function sanitizeCloudSave('),
+    '云函数 pizzaRank 已包含 OPENID 云存档集合、清洗与单调合并逻辑',
+  );
+}
+
+// ---------------------------------------------------------------------------
 
 console.log(`\n结果：${failures === 0 ? '全部通过 ✓' : `${failures} 项失败 ✗`}`);
 if (failures > 0) process.exit(1);
