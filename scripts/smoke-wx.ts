@@ -102,6 +102,7 @@ interface WxHarness {
   analytics: Array<{ event: string; data: Record<string, unknown> }>;
   gameLogs: Array<{ key: string; value: unknown }>;
   show(query?: Record<string, string>): void;
+  hide(): void;
 }
 
 function createWxHarness(profile: {
@@ -124,6 +125,7 @@ function createWxHarness(profile: {
   const mainCanvas = makeCanvasStub(profile.windowWidth, profile.windowHeight, recCtx.ctx);
   let canvasCount = 0;
   const showCbs: Array<(res?: { query?: Record<string, string> }) => void> = [];
+  const hideCbs: Array<() => void> = [];
 
   const makeAudio = () => {
     const ctx = {
@@ -192,7 +194,7 @@ function createWxHarness(profile: {
     onTouchMove: () => {},
     onTouchEnd: (cb: (e: unknown) => void) => touchEnd.push(cb),
     onTouchCancel: () => {},
-    onHide: () => {},
+    onHide: (cb: () => void) => hideCbs.push(cb),
     onShow: (cb: (res?: { query?: Record<string, string> }) => void) => showCbs.push(cb),
     onWindowResize: () => {},
     onMemoryWarning: () => {},
@@ -228,6 +230,7 @@ function createWxHarness(profile: {
     analytics,
     gameLogs,
     show: (query?: Record<string, string>) => showCbs.forEach((cb) => cb({ query })),
+    hide: () => hideCbs.forEach((cb) => cb()),
   };
 }
 
@@ -3092,6 +3095,27 @@ console.log('\n[10] 跨设备云存档（loadSave / saveProfile / 合并防覆�
       (cloudSaveDoc as { selectedPizzaSkin?: string } | null)?.selectedPizzaSkin === 'cheese',
     '修改装备外观后自动触发 saveProfile 同步至云端',
     `saveCalls=${saveProfileCalls}, cloudSkin=${(cloudSaveDoc as { selectedPizzaSkin?: string } | null)?.selectedPizzaSkin}`,
+  );
+
+  // 10.2b 切后台立即 flush 待写存档（防抖未到点也不丢）
+  const beforeBlurSave = saveProfileCalls;
+  restoredCore.toggleHighContrast(); // 走 debounce(false)，不会立即推送
+  await new Promise((r) => setTimeout(r, 20));
+  const pendingAfterToggle = saveProfileCalls;
+  restoredCore.flushCloudSaveIfPending(); // 对应 PizzaTowerGame 切后台时调用的方法
+  await new Promise((r) => setTimeout(r, 20));
+  check(
+    pendingAfterToggle === beforeBlurSave && saveProfileCalls > beforeBlurSave,
+    '切后台时立即 flush 待写的云存档，防抖未到点也不丢',
+    `before=${beforeBlurSave}, afterToggle=${pendingAfterToggle}, afterBlur=${saveProfileCalls}`,
+  );
+  // 源码结构检查：切后台回调必须同时 flush 云存档
+  const gameSrcForFlush = (createRequire(import.meta.url)('node:fs') as {
+    readFileSync: (p: string, enc: string) => string;
+  }).readFileSync('src/engine/PizzaTowerGame.ts', 'utf8');
+  check(
+    gameSrcForFlush.includes('flushCloudSaveIfPending()'),
+    'PizzaTowerGame 在切后台时调用 flushCloudSaveIfPending',
   );
   restoredCore.destroy();
   restoreAdapter.destroy();

@@ -247,6 +247,7 @@ export class CloudLeaderboard {
   constructor(
     private readonly isWeChat: boolean,
     private readonly storage: CloudStorageLike,
+    private readonly wxApi?: WxApi,
   ) {}
 
   public isConfigured(): boolean {
@@ -258,11 +259,12 @@ export class CloudLeaderboard {
   }
 
   private ensureInit(): boolean {
-    if (!this.isConfigured() || typeof wx === 'undefined' || !wx.cloud) return false;
+    const wxRef = this.wxApi ?? (typeof wx !== 'undefined' ? wx : undefined);
+    if (!this.isConfigured() || !wxRef || !wxRef.cloud) return false;
     if (this.initAttempted) return this.initOk;
     this.initAttempted = true;
     try {
-      wx.cloud.init({ env: WX_CLOUD_ENV, traceUser: false });
+      wxRef.cloud.init({ env: WX_CLOUD_ENV, traceUser: false });
       this.initOk = true;
       console.log('[pizza][cloud] initialized env', WX_CLOUD_ENV);
     } catch (err) {
@@ -746,7 +748,9 @@ export class CloudLeaderboard {
 
   private async call<T>(data: Record<string, unknown>): Promise<{ ok: boolean; data?: T; message?: string }> {
     try {
-      const res = await wx!.cloud!.callFunction<T>({ name: CLOUD_RANK_FUNCTION, data });
+      const wxRef = this.wxApi ?? (typeof wx !== 'undefined' ? wx : undefined);
+      if (!wxRef?.cloud) return { ok: false, message: '云服务不可用' };
+      const res = await wxRef.cloud.callFunction<T>({ name: CLOUD_RANK_FUNCTION, data });
       const result = res?.result;
       if (!result || typeof result !== 'object') {
         return { ok: false, message: '云端返回异常，请稍后重试' };

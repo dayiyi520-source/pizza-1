@@ -48,7 +48,11 @@ export class PizzaTowerGame {
       this.platform.onTouchStart((pt) => this.renderer.handleTouchStart(pt)),
       this.platform.onTouchMove((pt) => this.renderer.handleTouchMove(pt)),
       this.platform.onTouchEnd((pt) => this.renderer.handleTouchEnd(pt)),
-      this.platform.onVisibilityBlur(() => this.core.pauseOnBlur()),
+      this.platform.onVisibilityBlur(() => {
+        this.core.pauseOnBlur();
+        // 切后台/退到桌面时立即把待写的云存档推上去，防止杀进程丢最后一段进度。
+        this.core.flushCloudSaveIfPending();
+      }),
       this.platform.onKeyAction((action) => {
         if (this.core.adModal?.active) {
           if (action === 'BACK') {

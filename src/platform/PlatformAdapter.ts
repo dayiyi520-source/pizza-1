@@ -264,6 +264,8 @@ export class PlatformAdapter implements IPlatformAdapter {
   private ctx: CanvasRenderingContext2D;
   private dpr = 1;
   private isWeChat = false;
+  /** 构造时绑定的微信 API，避免多实例共享全局 wx 时互相写错存储。 */
+  private wxApi: WxApi | undefined;
   private viewport: Viewport = { ...DEFAULT_VIEWPORT };
   private webRect: { left: number; top: number; width: number; height: number } = {
     left: 0,
@@ -295,10 +297,11 @@ export class PlatformAdapter implements IPlatformAdapter {
 
   constructor(hostCanvas?: HTMLCanvasElement) {
     this.isWeChat = detectWeChat();
+    this.wxApi = typeof wx !== 'undefined' ? wx : undefined;
 
     if (this.isWeChat) {
-      if (typeof wx === 'undefined') throw new Error('WeChat runtime detected but wx is missing');
-      this.canvas = wx.createCanvas();
+      if (!this.wxApi) throw new Error('WeChat runtime detected but wx is missing');
+      this.canvas = this.wxApi.createCanvas();
       const ctx = this.canvas.getContext('2d');
       if (!ctx) throw new Error('Failed to acquire 2D context in WeChat runtime');
       this.ctx = ctx;
@@ -334,11 +337,11 @@ export class PlatformAdapter implements IPlatformAdapter {
     this.cloud = new CloudLeaderboard(this.isWeChat, {
       get: (key) => this.loadData(key),
       set: (key, value) => this.saveData(key, value),
-    });
+    }, this.wxApi);
 
-    if (this.isWeChat && typeof wx !== 'undefined') {
+    if (this.isWeChat && this.wxApi) {
       // 冷启动参数由 PizzaTowerGame 主动消费；记录 key 避免 onShow 重复触发同一挑战。
-      this.lastLaunchKey = makeLaunchKey(wx.getLaunchOptionsSync?.().query);
+      this.lastLaunchKey = makeLaunchKey(this.wxApi.getLaunchOptionsSync?.().query);
     }
 
     this.resize();
@@ -709,8 +712,8 @@ export class PlatformAdapter implements IPlatformAdapter {
 
   public saveData(key: string, value: string): void {
     try {
-      if (this.isWeChat && typeof wx !== 'undefined') {
-        wx.setStorageSync(key, value);
+      if (this.isWeChat && this.wxApi) {
+        this.wxApi.setStorageSync(key, value);
       } else {
         window.localStorage.setItem(key, value);
       }
@@ -721,8 +724,8 @@ export class PlatformAdapter implements IPlatformAdapter {
 
   public loadData(key: string): string | null {
     try {
-      if (this.isWeChat && typeof wx !== 'undefined') {
-        const res = wx.getStorageSync(key);
+      if (this.isWeChat && this.wxApi) {
+        const res = this.wxApi.getStorageSync(key);
         return res === '' ? null : String(res);
       }
       return window.localStorage.getItem(key);
@@ -885,8 +888,8 @@ export class PlatformAdapter implements IPlatformAdapter {
 
   public getLaunchChallenge(): ChallengeLaunch | null {
     try {
-      if (this.isWeChat && typeof wx !== 'undefined') {
-        return parseChallengeLaunch(wx.getLaunchOptionsSync?.().query);
+      if (this.isWeChat && this.wxApi) {
+        return parseChallengeLaunch(this.wxApi.getLaunchOptionsSync?.().query);
       }
       if (typeof location !== 'undefined') {
         const params = new URLSearchParams(location.search);
@@ -1101,9 +1104,9 @@ export class PlatformAdapter implements IPlatformAdapter {
 
   public reportEvent(eventId: string, data: Record<string, string | number> = {}): void {
     const payload: Record<string, string | number> = { ...data };
-    if (this.isWeChat && typeof wx !== 'undefined' && typeof wx.reportEvent === 'function') {
+    if (this.isWeChat && this.wxApi && typeof this.wxApi.reportEvent === 'function') {
       try {
-        wx.reportEvent(eventId, payload);
+        this.wxApi.reportEvent(eventId, payload);
       } catch (err) {
         if (ANALYTICS_DEBUG) console.warn('[pizza][analytics] reportEvent failed', eventId, err);
       }
@@ -1126,9 +1129,9 @@ export class PlatformAdapter implements IPlatformAdapter {
   private getGameLogManager(): WxGameLogManager | null {
     if (this.gameLogManager !== undefined) return this.gameLogManager;
     this.gameLogManager = null;
-    if (this.isWeChat && typeof wx !== 'undefined' && typeof wx.getGameLogManager === 'function') {
+    if (this.isWeChat && this.wxApi && typeof this.wxApi.getGameLogManager === 'function') {
       try {
-        this.gameLogManager = wx.getGameLogManager({
+        this.gameLogManager = this.wxApi.getGameLogManager({
           commonInfo: { version: GAME_VERSION },
         }) ?? null;
       } catch (err) {
