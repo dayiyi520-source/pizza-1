@@ -17,11 +17,14 @@ import {
 import {
   CanvasUIManager,
   drawFittedText,
+  drawIconLabel,
   drawOutlinedText,
   drawStarIcon,
+  drawVectorIcon,
   drawWrappedText,
   Rect,
   roundRectPath,
+  VectorIconKind,
   wrapTextLines,
 } from './CanvasUI';
 import {
@@ -1028,16 +1031,22 @@ export class GameRenderer {
         '#3B1A08',
         4,
       );
-      drawOutlinedText(
-        ctx,
-        '⌄',
-        WORLD_CENTER_X,
-        sy + 76 + bob,
-        '900 16px system-ui, sans-serif',
-        '#FDE047',
-        '#3B1A08',
-        3,
-      );
+      // 向下指示双折线（纯矢量绘制，避免 Android 字体缺字或偏位）
+      ctx.save();
+      ctx.translate(WORLD_CENTER_X, sy + 76 + bob);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-6, -3);
+      ctx.lineTo(0, 3);
+      ctx.lineTo(6, -3);
+      ctx.lineWidth = 5;
+      ctx.strokeStyle = '#3B1A08';
+      ctx.stroke();
+      ctx.lineWidth = 2.4;
+      ctx.strokeStyle = '#FDE047';
+      ctx.stroke();
+      ctx.restore();
     }
 
     ctx.translate(sx, sy);
@@ -1539,11 +1548,21 @@ export class GameRenderer {
     ctx.fillStyle = hasBest ? '#FDE68A' : '#A8A29E';
     ctx.fillText(bestText, bestStartX, 267);
     if (hasBest) {
-      const iconX = bestStartX + bestTextW + bestGap;
-      ctx.font = '800 14px system-ui, sans-serif';
-      ctx.fillStyle = '#C4B5FD';
-      ctx.textAlign = 'left';
-      ctx.fillText('↗', iconX, 266);
+      const iconX = bestStartX + bestTextW + bestGap + 5;
+      const iconY = 266;
+      ctx.save();
+      ctx.strokeStyle = '#C4B5FD';
+      ctx.lineWidth = 1.8;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(iconX - 3.5, iconY + 3.5);
+      ctx.lineTo(iconX + 3.5, iconY - 3.5);
+      ctx.moveTo(iconX - 1.5, iconY - 3.5);
+      ctx.lineTo(iconX + 3.5, iconY - 3.5);
+      ctx.lineTo(iconX + 3.5, iconY + 1.5);
+      ctx.stroke();
+      ctx.restore();
       // 整组「成绩 + ↗」都可点，视觉上仍是一行普通文字，不放大按钮。
       this.ui.registerButton({
         id: 'title_share_best',
@@ -1656,16 +1675,17 @@ export class GameRenderer {
     // 主焦点 CTA：开始/继续/再玩当前卡片上的关卡。
     const stageStars = this.core.stageProgress[stage.id]?.stars ?? 0;
     const titleCtaLabel = allCleared
-      ? '▶  全部通关 · 选关'
+      ? '全部通关 · 选关'
       : clearedStages === 0
-        ? `▶  开始第 ${stage.id} 关`
+        ? `开始第 ${stage.id} 关`
         : stageStars > 0
-          ? `▶  再玩第 ${stage.id} 关`
-          : `▶  继续第 ${stage.id} 关`;
+          ? `再玩第 ${stage.id} 关`
+          : `继续第 ${stage.id} 关`;
     this.ui.drawButton(ctx, {
       id: 'title_play',
       rect: { x: 64, y: 544, w: w - 128, h: 52 },
       label: titleCtaLabel,
+      prefixIcon: 'play',
       bgTop: '#FB923C',
       bgBottom: '#EA580C',
       lipColor: '#9A3412',
@@ -1902,13 +1922,18 @@ export class GameRenderer {
     const signinClaimed = this.core.signinState.claimedToday;
     const signinStreak = this.core.signinState.streakDays;
     const signinTitle = this.core.getActiveTitle();
+    const signinMakeupDay = this.core.getSigninMakeupDay();
     drawCardBase(
       startY,
       '每日签到',
       '#34D399',
       signinClaimed ? '今日已签到' : '每日披萨签到',
       `当前称号：${signinTitle.name} · 连续签到 ${signinStreak} 天`,
-      signinClaimed ? '明天继续 · 签到解锁外观/称号' : '今日奖励待领取 · 签到解锁外观/称号',
+      signinMakeupDay !== null
+        ? `第 ${signinMakeupDay} 天漏签可补签 · 签到解锁外观/称号`
+        : signinClaimed
+          ? '明天继续 · 签到解锁外观/称号'
+          : '今日奖励待领取 · 签到解锁外观/称号',
       '#6EE7B7',
     );
     drawCardCta(
@@ -2776,11 +2801,18 @@ export class GameRenderer {
       ctx.fillStyle = '#22D3EE';
       ctx.fill();
 
-      ctx.font = '800 10px system-ui, "PingFang SC", sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillStyle = '#ECFEFF';
-      ctx.fillText(`⚓ 塔身稳固 ${this.core.stabilizeTimer.toFixed(1)}秒`, 12 + pillW / 2, leftPillY + 10);
+      drawIconLabel(ctx, {
+        icon: 'anchor',
+        text: `塔身稳固 ${this.core.stabilizeTimer.toFixed(1)}秒`,
+        x: 12 + pillW / 2,
+        y: leftPillY + 10,
+        font: '800 10px system-ui, "PingFang SC", sans-serif',
+        textColor: '#ECFEFF',
+        iconColor: '#67E8F9',
+        iconSize: 10,
+        gap: 4,
+        align: 'center',
+      });
       leftPillY += 28;
     }
 
@@ -2798,11 +2830,18 @@ export class GameRenderer {
       ctx.fillStyle = '#67E8F9';
       ctx.fill();
 
-      ctx.font = '800 10px system-ui, "PingFang SC", sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillStyle = '#ECFEFF';
-      ctx.fillText(`🛡 道具护盾 ${this.core.shieldBoostTimer.toFixed(1)}秒`, 12 + pillW / 2, leftPillY + 10);
+      drawIconLabel(ctx, {
+        icon: 'shield',
+        text: `道具护盾 ${this.core.shieldBoostTimer.toFixed(1)}秒`,
+        x: 12 + pillW / 2,
+        y: leftPillY + 10,
+        font: '800 10px system-ui, "PingFang SC", sans-serif',
+        textColor: '#ECFEFF',
+        iconColor: '#A5F3FC',
+        iconSize: 10,
+        gap: 4,
+        align: 'center',
+      });
       leftPillY += 28;
     }
 
@@ -2816,11 +2855,18 @@ export class GameRenderer {
       ctx.strokeStyle = '#FEF08A';
       ctx.stroke();
 
-      ctx.font = '900 10px system-ui, "PingFang SC", sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillStyle = '#FFFBEB';
-      ctx.fillText('🍯 双倍蜂蜜冲刺中!', cx, nextCenterPillY + 11);
+      drawIconLabel(ctx, {
+        icon: 'honey',
+        text: '双倍蜂蜜冲刺中!',
+        x: cx,
+        y: nextCenterPillY + 11,
+        font: '900 10px system-ui, "PingFang SC", sans-serif',
+        textColor: '#FFFBEB',
+        iconColor: '#FDE047',
+        iconSize: 10.5,
+        gap: 4,
+        align: 'center',
+      });
       nextCenterPillY += 26;
     }
 
@@ -2831,11 +2877,18 @@ export class GameRenderer {
       ctx.lineWidth = 1.4;
       ctx.strokeStyle = '#FDE047';
       ctx.stroke();
-      ctx.font = '800 10px system-ui, "PingFang SC", sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillStyle = '#FEF08A';
-      ctx.fillText(`🍯 道具双倍 ×${this.core.honeyBoostDrops}`, cx, nextCenterPillY + 10);
+      drawIconLabel(ctx, {
+        icon: 'honey',
+        text: `道具双倍 ×${this.core.honeyBoostDrops}`,
+        x: cx,
+        y: nextCenterPillY + 10,
+        font: '800 10px system-ui, "PingFang SC", sans-serif',
+        textColor: '#FEF08A',
+        iconColor: '#FDE047',
+        iconSize: 10,
+        gap: 4,
+        align: 'center',
+      });
       nextCenterPillY += 24;
     }
 
@@ -2847,11 +2900,18 @@ export class GameRenderer {
       ctx.lineWidth = 1.4;
       ctx.strokeStyle = '#E9D5FF';
       ctx.stroke();
-      ctx.font = '800 10px system-ui, "PingFang SC", sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillStyle = '#FAF5FF';
-      ctx.fillText(`🧲 磁吸剩余 ${this.core.magnetDropsRemaining} 次`, cx, magY + 10);
+      drawIconLabel(ctx, {
+        icon: 'magnet',
+        text: `磁吸剩余 ${this.core.magnetDropsRemaining} 次`,
+        x: cx,
+        y: magY + 10,
+        font: '800 10px system-ui, "PingFang SC", sans-serif',
+        textColor: '#FAF5FF',
+        iconColor: '#F472B6',
+        iconSize: 10,
+        gap: 4,
+        align: 'center',
+      });
       nextCenterPillY += 24;
     }
 
@@ -2863,11 +2923,18 @@ export class GameRenderer {
       ctx.lineWidth = 1.4;
       ctx.strokeStyle = '#FDBA74';
       ctx.stroke();
-      ctx.font = '800 10px system-ui, "PingFang SC", sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillStyle = '#FFFBEB';
-      ctx.fillText(`◎ 糖霜连出 ×${this.core.glazeBoostRemaining}`, cx, glazeY + 10);
+      drawIconLabel(ctx, {
+        icon: 'ring',
+        text: `糖霜连出 ×${this.core.glazeBoostRemaining}`,
+        x: cx,
+        y: glazeY + 10,
+        font: '800 10px system-ui, "PingFang SC", sans-serif',
+        textColor: '#FFFBEB',
+        iconColor: '#FDBA74',
+        iconSize: 10,
+        gap: 4,
+        align: 'center',
+      });
     }
 
     // 闯关进度条 / 模式文字 + 无尽模式动态机制阶段条
@@ -2917,18 +2984,21 @@ export class GameRenderer {
 
         const phaseLabel =
           endlessPhase.phaseIndex === 0
-            ? `🍳 ${endlessPhase.title} · 5层开机制`
-            : `⚡ ${endlessPhase.title} · ${endlessPhase.badgeText}`;
-        drawFittedText(
-          ctx,
-          phaseLabel,
-          cx,
-          pillY + 10,
-          pillW - 12,
-          '800 9.5px system-ui, "PingFang SC", sans-serif',
-          hasHazard ? '#E0F2FE' : '#FDE68A',
-          'center',
-        );
+            ? `${endlessPhase.title} · 5层开机制`
+            : `${endlessPhase.title} · ${endlessPhase.badgeText}`;
+        drawIconLabel(ctx, {
+          icon: endlessPhase.phaseIndex === 0 ? 'pan' : 'bolt',
+          text: phaseLabel,
+          x: cx,
+          y: pillY + 10,
+          font: '800 9.5px system-ui, "PingFang SC", sans-serif',
+          textColor: hasHazard ? '#E0F2FE' : '#FDE68A',
+          iconColor: endlessPhase.phaseIndex === 0 ? '#FDE68A' : '#38BDF8',
+          iconSize: 10,
+          gap: 4,
+          align: 'center',
+          maxWidth: pillW - 12,
+        });
       }
     }
 
@@ -3089,16 +3159,20 @@ export class GameRenderer {
         !this.core.stageGuideBanner
       ) {
         const bob = Math.sin(this.core.elapsedTime * 7) * 3;
-        drawOutlinedText(
-          ctx,
-          '👆 轻触屏幕任意位置即可投放披萨',
-          cx,
-          654 + bob,
-          '800 11.5px system-ui, "PingFang SC", sans-serif',
-          '#FEF08A',
-          '#3B1A08',
-          3,
-        );
+        drawIconLabel(ctx, {
+          icon: 'tap',
+          text: '轻触屏幕任意位置即可投放披萨',
+          x: cx,
+          y: 654 + bob,
+          font: '800 11.5px system-ui, "PingFang SC", sans-serif',
+          textColor: '#FEF08A',
+          iconColor: '#FEF08A',
+          iconSize: 11,
+          gap: 5,
+          align: 'center',
+          strokeColor: '#3B1A08',
+          strokeWidth: 3,
+        });
       }
     }
   }
@@ -3156,7 +3230,8 @@ export class GameRenderer {
     let glowColor = 'rgba(52, 211, 153, 0.55)';
     let numberColor = '#A7F3D0';
     let titleText = '渐入佳境';
-    let icon = '🌱';
+    let iconKind: VectorIconKind = 'sprout';
+    let iconColor = '#6EE7B7';
 
     if (combo >= 8) {
       bgTop = '#581C87';
@@ -3165,7 +3240,8 @@ export class GameRenderer {
       glowColor = 'rgba(192, 132, 252, 0.75)';
       numberColor = '#FDE047';
       titleText = '超神披萨师';
-      icon = '👑';
+      iconKind = 'crown';
+      iconColor = '#FDE047';
     } else if (combo >= 5) {
       bgTop = '#991B1B';
       bgBottom = '#7F1D1D';
@@ -3173,7 +3249,8 @@ export class GameRenderer {
       glowColor = 'rgba(239, 68, 68, 0.7)';
       numberColor = '#FEF08A';
       titleText = '势不可挡';
-      icon = '💥';
+      iconKind = 'burst';
+      iconColor = '#FCA5A5';
     } else if (combo >= 3) {
       bgTop = '#92400E';
       bgBottom = '#78350F';
@@ -3181,7 +3258,8 @@ export class GameRenderer {
       glowColor = 'rgba(251, 191, 36, 0.65)';
       numberColor = '#FEF08A';
       titleText = this.core.honeyRushActive ? '双倍冲刺' : '手感火热';
-      icon = this.core.honeyRushActive ? '🍯' : '🔥';
+      iconKind = this.core.honeyRushActive ? 'honey' : 'flame';
+      iconColor = this.core.honeyRushActive ? '#FDE047' : '#FB923C';
     }
 
     if (this.core.comboHitRating === 'perfect') {
@@ -3224,10 +3302,19 @@ export class GameRenderer {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
-    // 顶部小副标题
-    ctx.font = '800 9px system-ui, "PingFang SC", sans-serif';
-    ctx.fillStyle = '#FEF3C7';
-    ctx.fillText(`${icon} ${titleText}`, 0, cardY + 12);
+    // 顶部小副标题（矢量图标 + 阶梯称号）
+    drawIconLabel(ctx, {
+      icon: iconKind,
+      text: titleText,
+      x: 0,
+      y: cardY + 12,
+      font: '800 9px system-ui, "PingFang SC", sans-serif',
+      textColor: '#FEF3C7',
+      iconColor,
+      iconSize: 9.5,
+      gap: 3.5,
+      align: 'center',
+    });
 
     // 主连击数字排版（大字号数字 + COMBO 字母）
     const numStr = String(combo);
@@ -3412,16 +3499,19 @@ export class GameRenderer {
     ctx.strokeStyle = danger > 0.65 ? `rgba(248, 113, 113, ${dangerPulse})` : '#D97706';
     ctx.stroke();
 
-    drawFittedText(
-      ctx,
-      danger > 0.65 ? '⚠️ 重心危险' : '⚖️ 平衡仪',
-      x + cardW / 2,
-      y + 13,
-      cardW - 10,
-      '900 11.5px system-ui, "PingFang SC", sans-serif',
-      danger > 0.65 ? '#FCA5A5' : '#FEF3C7',
-      'center',
-    );
+    drawIconLabel(ctx, {
+      icon: danger > 0.65 ? 'warn' : 'scale',
+      text: danger > 0.65 ? '重心危险' : '平衡仪',
+      x: x + cardW / 2,
+      y: y + 13,
+      font: '900 11.5px system-ui, "PingFang SC", sans-serif',
+      textColor: danger > 0.65 ? '#FCA5A5' : '#FEF3C7',
+      iconColor: danger > 0.65 ? '#F87171' : '#FDE68A',
+      iconSize: 11.5,
+      gap: 4,
+      align: 'center',
+      maxWidth: cardW - 10,
+    });
 
     const barW = cardW - 14;
     const barH = 12;
@@ -3700,7 +3790,8 @@ export class GameRenderer {
     this.ui.drawButton(ctx, {
       id: 'pause_resume',
       rect: { x: mx + 20, y: my + 34, w: mw - 40, h: 52 },
-      label: '▶  继续游戏',
+      label: '继续游戏',
+      prefixIcon: 'play',
       bgTop: '#FB923C',
       bgBottom: '#EA580C',
       lipColor: '#9A3412',
@@ -3719,10 +3810,17 @@ export class GameRenderer {
     const gridGap = 10;
     const tileW = (mw - 40 - gridGap) / 2;
     const tileH = 62;
-    const toggles: Array<{ id: string; title: string; on: boolean; onClick: () => void }> = [
+    const toggles: Array<{
+      id: string;
+      icon: VectorIconKind;
+      title: string;
+      on: boolean;
+      onClick: () => void;
+    }> = [
       {
         id: 'pause_music',
-        title: '♫ 背景音乐',
+        icon: 'music',
+        title: '背景音乐',
         on: musicOn,
         onClick: () => {
           this.platform.setMusicEnabled(!musicOn);
@@ -3731,7 +3829,8 @@ export class GameRenderer {
       },
       {
         id: 'pause_sfx',
-        title: '🔊 游戏音效',
+        icon: 'sfx',
+        title: '游戏音效',
         on: sfxOn,
         onClick: () => {
           this.platform.setSfxEnabled(!sfxOn);
@@ -3740,7 +3839,8 @@ export class GameRenderer {
       },
       {
         id: 'pause_hc',
-        title: '◐ 高对比度',
+        icon: 'contrast',
+        title: '高对比度',
         on: hcOn,
         onClick: () => {
           this.core.toggleHighContrast();
@@ -3749,7 +3849,8 @@ export class GameRenderer {
       },
       {
         id: 'pause_rm',
-        title: '≋ 减弱动效',
+        icon: 'motion',
+        title: '减弱动效',
         on: rmOn,
         onClick: () => {
           this.core.toggleReducedMotion();
@@ -3782,11 +3883,18 @@ export class GameRenderer {
       ctx.strokeStyle = tg.on ? 'rgba(245, 158, 11, 0.72)' : 'rgba(148, 163, 184, 0.38)';
       ctx.stroke();
 
-      ctx.font = '800 12px system-ui, "PingFang SC", sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillStyle = '#FFFBEB';
-      ctx.fillText(tg.title, tx + tileW / 2, ty + (pressed ? 2 : 0) + 21);
+      drawIconLabel(ctx, {
+        icon: tg.icon,
+        text: tg.title,
+        x: tx + tileW / 2,
+        y: ty + (pressed ? 2 : 0) + 21,
+        font: '800 12px system-ui, "PingFang SC", sans-serif',
+        textColor: '#FFFBEB',
+        iconColor: tg.on ? '#FCD34D' : '#CBD5E1',
+        iconSize: 12,
+        gap: 5,
+        align: 'center',
+      });
 
       // 开/关 小胶囊
       const pillW = 46;
@@ -3795,6 +3903,8 @@ export class GameRenderer {
       ctx.fillStyle = tg.on ? '#EA580C' : '#475569';
       ctx.fill();
       ctx.font = '900 10px system-ui, "PingFang SC", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
       ctx.fillStyle = '#FFFFFF';
       ctx.fillText(tg.on ? '开' : '关', tx + tileW / 2, ty + (pressed ? 2 : 0) + 45);
     });
@@ -3803,7 +3913,9 @@ export class GameRenderer {
     this.ui.drawButton(ctx, {
       id: 'pause_howto',
       rect: { x: mx + 20, y: my + 244, w: mw - 40, h: 46 },
-      label: '?  玩法指南',
+      label: '玩法指南',
+      prefixIcon: 'help',
+      prefixIconColor: '#FCD34D',
       bgTop: 'rgba(69, 41, 18, 0.96)',
       bgBottom: 'rgba(48, 27, 11, 0.96)',
       lipColor: '#1E0E05',
@@ -3821,7 +3933,9 @@ export class GameRenderer {
     this.ui.drawButton(ctx, {
       id: 'pause_restart',
       rect: { x: mx + 20, y: my + 300, w: mw - 40, h: 46 },
-      label: '↻  重新开始',
+      label: '重新开始',
+      prefixIcon: 'retry',
+      prefixIconColor: '#FCD34D',
       bgTop: 'rgba(69, 41, 18, 0.96)',
       bgBottom: 'rgba(48, 27, 11, 0.96)',
       lipColor: '#1E0E05',
@@ -3904,27 +4018,33 @@ export class GameRenderer {
     ctx.fillStyle = '#FCD34D';
     ctx.fillText('玩法指南', cx, my);
 
-    const rules = [
+    const rules: Array<{
+      vectorIcon?: VectorIconKind;
+      badgeText?: string;
+      title: string;
+      line1: string;
+      line2: string;
+    }> = [
       {
-        icon: '↓',
+        vectorIcon: 'drop',
         title: '点击屏幕 · 精准投放',
         line1: '看准摆动时机点击屏幕或按下空格，',
         line2: '将披萨稳稳叠进下方白色光圈中心。',
       },
       {
-        icon: '双倍',
+        badgeText: '双倍',
         title: '3连完美 · 双倍蜂蜜冲刺',
         line1: '连续 3 次完美居中叠放触发双倍冲刺，',
         line2: '所有落盘与机制奖励得分全部翻倍！',
       },
       {
-        icon: '⚓',
+        vectorIcon: 'anchor',
         title: '每第 5 块 · 锚定披萨稳塔',
         line1: '宽大厚重，瞬间扶正倾斜高塔并亮起护盾，',
         line2: '额外奖励 +50 分（冲刺中 +100 分）。',
       },
       {
-        icon: '◎',
+        vectorIcon: 'ring',
         title: '穿过空中金色糖霜环',
         line1: '接住空中不断缩小的金色糖霜环加速下坠，',
         line2: '环缩得越小奖励越高（+75 至 +150 分）。',
@@ -3944,7 +4064,7 @@ export class GameRenderer {
       ctx.strokeStyle = 'rgba(217, 119, 6, 0.55)';
       ctx.stroke();
 
-      // 左侧金色圆框图标
+      // 左侧金色圆框图标（全部程序化矢量绘制）
       const icx = cardX + 30;
       const icy = cardY + cardH / 2;
       ctx.beginPath();
@@ -3955,13 +4075,15 @@ export class GameRenderer {
       ctx.strokeStyle = '#F59E0B';
       ctx.stroke();
 
-      ctx.font = rule.icon.length > 1
-        ? '900 12px system-ui, "PingFang SC", sans-serif'
-        : '900 15px system-ui, "PingFang SC", sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillStyle = '#FCD34D';
-      ctx.fillText(rule.icon, icx, icy + 1);
+      if (rule.vectorIcon) {
+        drawVectorIcon(ctx, rule.vectorIcon, icx, icy, 18, '#FCD34D');
+      } else if (rule.badgeText) {
+        ctx.font = '900 12px system-ui, "PingFang SC", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#FCD34D';
+        ctx.fillText(rule.badgeText, icx, icy + 1);
+      }
 
       // 右侧标题与两行描述（自动换行防溢出）
       const maxRuleW = cardW - 72;
@@ -4427,7 +4549,9 @@ export class GameRenderer {
               w: likeBtnW,
               h: rowH - 8,
             },
-            label: `♥ ${entry.likes}`,
+            label: String(entry.likes),
+            prefixIcon: 'heart',
+            prefixIconColor: liked ? '#FFFFFF' : '#FB7185',
             bgTop: liked ? '#FB7185' : '#78350F',
             bgBottom: liked ? '#E11D48' : '#451A03',
             lipColor: liked ? '#881337' : '#260E02',
@@ -4759,7 +4883,7 @@ export class GameRenderer {
     ctx.font = '700 11px system-ui, "PingFang SC", sans-serif';
     ctx.fillStyle = isVerified ? '#6EE7B7' : '#FDE68A';
     ctx.fillText(
-      isVerified ? '挑战码 (已试玩验证可通关 ✓)' : '专属挑战码 (试玩达5层即可认证)',
+      isVerified ? '挑战码 (已试玩验证可通关)' : '专属挑战码 (试玩达5层即可认证)',
       panelX + 14,
       codeBoxY + 20,
     );
@@ -6033,7 +6157,8 @@ export class GameRenderer {
       this.ui.drawButton(ctx, {
         id: 'go_revive_ad',
         rect: { x: mx + 24, y: btnY, w: mw - 48, h: 46 },
-        label: '▶ 看广告复活',
+        label: '看广告复活',
+        prefixIcon: 'video',
         bgTop: '#22D3EE',
         bgBottom: '#0891B2',
         lipColor: '#164E63',
@@ -6286,24 +6411,39 @@ export class GameRenderer {
     ctx.stroke();
 
     if (claimed) {
-      ctx.textAlign = 'left';
-      ctx.font = '900 16px system-ui, "PingFang SC", sans-serif';
-      ctx.fillStyle = '#34D399';
-      ctx.fillText(`【${info.title}】 已完成 ✓`, boxX + 16, boxY + 26);
+      drawIconLabel(ctx, {
+        icon: 'check',
+        text: `【${info.title}】 已完成`,
+        x: boxX + 16,
+        y: boxY + 26,
+        font: '900 16px system-ui, "PingFang SC", sans-serif',
+        textColor: '#34D399',
+        iconColor: '#34D399',
+        iconSize: 13,
+        gap: 6,
+        align: 'left',
+        maxWidth: boxW - 32,
+      });
 
+      ctx.textAlign = 'left';
       ctx.font = '700 12px system-ui, "PingFang SC", sans-serif';
       ctx.fillStyle = '#E2E8F0';
       ctx.fillText(`特色规则：${info.tag}`, boxX + 16, boxY + 52);
       ctx.fillText(`目标高度：达成 ${info.targetHeight} 层 (${dateStr})`, boxX + 16, boxY + 74);
 
-      ctx.textAlign = 'center';
-      ctx.font = '800 12px system-ui, "PingFang SC", sans-serif';
-      ctx.fillStyle = '#FBBF24';
-      ctx.fillText(
-        `🔥  连续完成 ${this.core.dailyState.streakDays} 天 · ${this.core.lastOrderClaimWasFirst ? '首单护盾 ×2' : '随机道具'}已发往补给站`,
-        boxX + boxW / 2,
-        boxY + 108,
-      );
+      drawIconLabel(ctx, {
+        icon: 'flame',
+        text: `连续完成 ${this.core.dailyState.streakDays} 天 · ${this.core.lastOrderClaimWasFirst ? '首单护盾 ×2' : '随机道具'}已发往补给站`,
+        x: boxX + boxW / 2,
+        y: boxY + 108,
+        font: '800 12px system-ui, "PingFang SC", sans-serif',
+        textColor: '#FBBF24',
+        iconColor: '#FB923C',
+        iconSize: 12,
+        gap: 5,
+        align: 'center',
+        maxWidth: boxW - 20,
+      });
 
       const btnY = boxY + boxH + 16;
       this.ui.drawButton(ctx, {
@@ -6338,22 +6478,28 @@ export class GameRenderer {
         boxY + 96,
       );
 
-      ctx.textAlign = 'center';
-      ctx.font = '800 12px system-ui, "PingFang SC", sans-serif';
-      ctx.fillStyle = '#FBBF24';
-      ctx.fillText(
-        this.core.isFirstOrderPending()
-          ? '🎁 首单通关送 2 个安全护盾，之后每天随机送道具'
-          : '🎁 今日首通可随机获得一个免费补给道具',
-        boxX + boxW / 2,
-        boxY + 124,
-      );
+      drawIconLabel(ctx, {
+        icon: 'gift',
+        text: this.core.isFirstOrderPending()
+          ? '首单通关送 2 个安全护盾，之后每天随机送道具'
+          : '今日首通可随机获得一个免费补给道具',
+        x: boxX + boxW / 2,
+        y: boxY + 124,
+        font: '800 12px system-ui, "PingFang SC", sans-serif',
+        textColor: '#FBBF24',
+        iconColor: '#FDE047',
+        iconSize: 12,
+        gap: 5,
+        align: 'center',
+        maxWidth: boxW - 20,
+      });
 
       const btnY = boxY + boxH + 16;
       this.ui.drawButton(ctx, {
         id: 'dc_start',
         rect: { x: mx + 20, y: btnY, w: mw - 40, h: 44 },
-        label: '▶  开始今日挑战订单',
+        label: '开始今日挑战订单',
+        prefixIcon: 'play',
         bgTop: '#8B5CF6',
         bgBottom: '#6D28D9',
         lipColor: '#4C1D95',
@@ -6385,7 +6531,7 @@ export class GameRenderer {
     ctx.restore();
   }
 
-  /** 每日披萨签到弹窗：展示 7 天签到进度与奖励领取。 */
+  /** 每日披萨签到弹窗：展示 7 天签到进度、卡片内补签与奖励领取。 */
   private drawSigninModal(ctx: CanvasRenderingContext2D): void {
     const w = LOGICAL_WIDTH;
     const h = LOGICAL_HEIGHT;
@@ -6402,9 +6548,12 @@ export class GameRenderer {
     ctx.save();
     this.fillViewport(ctx, 'rgba(12, 6, 3, 0.75)');
 
-    const cardW = 320;
-    const cardH = 430;
-    const cardX = cx - cardW / 2;
+    const cal = this.core.getSigninCalendarView();
+    const claimed = !cal.canClaimToday;
+
+    const cardW = 324;
+    const cardH = 448;
+    const cardX = Math.round(cx - cardW / 2);
     const cardY = Math.round((h - cardH) / 2);
 
     ctx.fillStyle = '#FFFDF5';
@@ -6418,97 +6567,244 @@ export class GameRenderer {
     ctx.font = '900 18px system-ui, "PingFang SC", sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('每日披萨签到', cx, cardY + 36);
+    ctx.fillText('每日披萨签到', cx, cardY + 30);
 
-    ctx.font = '700 12px system-ui, "PingFang SC", sans-serif';
-    ctx.fillStyle = '#92400E';
-    ctx.fillText(`连续签到：${this.core.signinState.streakDays} 天 · 累计：${this.core.signinState.totalSignins} 天`, cx, cardY + 62);
+    const subText =
+      cal.makeupDay !== null && cal.brokenStreak > 0 && !claimed
+        ? `连续签到：${cal.brokenStreak} 天（昨日漏签可补）· 累计：${this.core.signinState.totalSignins} 天`
+        : `连续签到：${this.core.signinState.streakDays} 天 · 累计：${this.core.signinState.totalSignins} 天`;
+    drawFittedText(
+      ctx,
+      subText,
+      cx,
+      cardY + 56,
+      cardW - 32,
+      '700 12px system-ui, "PingFang SC", sans-serif',
+      '#92400E',
+      'center',
+    );
 
-    const days = [
-      { day: 1, label: '称号·稳塔' },
-      { day: 2, label: '芝士外观' },
-      { day: 3, label: '称号·三日' },
-      { day: 4, label: '火辣外观' },
-      { day: 5, label: '称号·火候' },
-      { day: 6, label: '蔬菜外观' },
-      { day: 7, label: '称号·七日' },
-    ];
+    const startX = cardX + 16;
+    const startY = cardY + 76;
+    const colW = 92;
+    const colGap = 8;
+    const rowH = 82;
+    const rowGap = 8;
+    const gridW = colW * 3 + colGap * 2; // 292
 
-    const startX = cardX + 18;
-    const startY = cardY + 82;
-    const colW = 90;
-    const rowH = 72;
+    cal.days.forEach((d, idx) => {
+      const isDay7 = d.day === 7;
+      const x = isDay7 ? startX : startX + (idx % 3) * (colW + colGap);
+      const y = isDay7 ? startY + 2 * (rowH + rowGap) : startY + Math.floor(idx / 3) * (rowH + rowGap);
+      const cellW = isDay7 ? gridW : colW;
+      const cellH = isDay7 ? 66 : rowH;
 
-    days.forEach((d, idx) => {
-      const col = idx % 3;
-      const row = Math.floor(idx / 3);
-      const x = startX + col * (colW + 10);
-      const y = startY + row * (rowH + 8);
-      const isCompleted = d.day <= (this.core.signinState.streakDays % 7 || (this.core.signinState.streakDays > 0 ? 7 : 0));
-      const isTodayTarget = d.day === ((this.core.signinState.streakDays % 7) + 1);
+      const isChecked = d.status === 'checked';
+      const isMakeup = d.status === 'makeup';
+      const isToday = d.status === 'today';
+      const isMissed = d.status === 'missed';
 
-      ctx.fillStyle = isCompleted ? '#FEF3C7' : '#F3F4F6';
-      ctx.strokeStyle = isTodayTarget ? '#D97706' : '#E5E7EB';
-      ctx.lineWidth = isTodayTarget ? 2 : 1;
-      roundRectPath(ctx, x, y, colW, rowH, 10);
+      ctx.fillStyle = isChecked
+        ? '#FEF3C7'
+        : isMakeup
+          ? '#F5F3FF'
+          : isToday
+            ? '#FFFBEB'
+            : '#F3F4F6';
+      ctx.strokeStyle = isMakeup
+        ? '#7C3AED'
+        : isToday
+          ? '#D97706'
+          : isChecked
+            ? '#F59E0B'
+            : '#E5E7EB';
+      ctx.lineWidth = isMakeup || isToday ? 2 : isChecked ? 1.5 : 1;
+      roundRectPath(ctx, x, y, cellW, cellH, 12);
       ctx.fill();
       ctx.stroke();
 
-      ctx.fillStyle = '#4B5563';
-      ctx.font = '900 12px system-ui, "PingFang SC", sans-serif';
+      if (isToday) {
+        this.ui.registerButton({
+          id: 'signin_today_card',
+          rect: { x, y, w: cellW, h: cellH },
+          label: '',
+          bgTop: '',
+          bgBottom: '',
+          lipColor: '',
+          onClick: () => {
+            this.platform.playSound('click');
+            this.core.claimSigninReward();
+          },
+        });
+      } else if (isMakeup) {
+        this.ui.registerButton({
+          id: 'signin_makeup_card',
+          rect: { x, y, w: cellW, h: cellH },
+          label: '',
+          bgTop: '',
+          bgBottom: '',
+          lipColor: '',
+          disabled: this.core.isAdBusy,
+          onClick: () => {
+            this.platform.playSound('click');
+            void this.core.makeupSigninWithAd();
+          },
+        });
+      }
+
+      if (isDay7) {
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = isMakeup ? '#5B21B6' : isChecked || isToday ? '#78350F' : '#4B5563';
+        ctx.font = '900 13px system-ui, "PingFang SC", sans-serif';
+        ctx.fillText('第 7 天 · 满签大奖', x + 14, y + 22);
+
+        ctx.fillStyle = isMakeup ? '#7C3AED' : '#92400E';
+        ctx.font = '700 11.5px system-ui, "PingFang SC", sans-serif';
+        ctx.fillText(`${d.label}（专属高光头衔）`, x + 14, y + 45);
+
+        if (isChecked) {
+          roundRectPath(ctx, x + cellW - 76, y + 20, 62, 26, 13);
+          ctx.fillStyle = '#D1FAE5';
+          ctx.fill();
+          drawIconLabel(ctx, {
+            icon: 'check',
+            text: '已领',
+            x: x + cellW - 45,
+            y: y + 33,
+            font: '900 11.5px system-ui, "PingFang SC", sans-serif',
+            textColor: '#059669',
+            iconColor: '#059669',
+            iconSize: 10.5,
+            gap: 3.5,
+            align: 'center',
+          });
+        } else if (isMakeup) {
+          this.ui.drawButton(ctx, {
+            id: 'signin_makeup',
+            rect: { x: x + cellW - 92, y: y + 17, w: 78, h: 32 },
+            label: '补签',
+            prefixIcon: 'video',
+            bgTop: '#8B5CF6',
+            bgBottom: '#6D28D9',
+            lipColor: '#4C1D95',
+            outlineColor: '#EDE9FE',
+            textColor: '#FFFFFF',
+            fontSize: 12,
+            radius: 10,
+            disabled: this.core.isAdBusy,
+            onClick: () => {
+              this.platform.playSound('click');
+              void this.core.makeupSigninWithAd();
+            },
+          });
+        } else if (isToday) {
+          roundRectPath(ctx, x + cellW - 84, y + 20, 70, 26, 13);
+          ctx.fillStyle = '#FDE68A';
+          ctx.fill();
+          ctx.fillStyle = '#92400E';
+          ctx.font = '900 11.5px system-ui, "PingFang SC", sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText('今日可签', x + cellW - 49, y + 33);
+        } else {
+          ctx.fillStyle = '#9CA3AF';
+          ctx.font = '700 11px system-ui, "PingFang SC", sans-serif';
+          ctx.textAlign = 'right';
+          ctx.fillText(isMissed ? '已漏签' : '连签解锁', x + cellW - 14, y + 33);
+        }
+        return;
+      }
+
+      // 第 1 ~ 6 天卡片
       ctx.textAlign = 'center';
-      ctx.fillText(`第 ${d.day} 天`, x + colW / 2, y + 20);
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = isMakeup
+        ? '#5B21B6'
+        : isChecked || isToday
+          ? '#78350F'
+          : isMissed
+            ? '#6B7280'
+            : '#4B5563';
+      ctx.font = '900 12px system-ui, "PingFang SC", sans-serif';
+      ctx.fillText(`第 ${d.day} 天`, x + cellW / 2, isMakeup || isToday ? y + 16 : y + 19);
 
-      ctx.fillStyle = '#92400E';
+      ctx.fillStyle = isMakeup ? '#7C3AED' : isMissed ? '#9CA3AF' : '#92400E';
       ctx.font = '700 11px system-ui, "PingFang SC", sans-serif';
-      ctx.fillText(d.label, x + colW / 2, y + 42);
+      ctx.fillText(d.label, x + cellW / 2, isMakeup || isToday ? y + 36 : y + 41);
 
-      if (isCompleted && d.day <= this.core.signinState.streakDays) {
-        ctx.fillStyle = '#10B981';
-        ctx.font = '900 11px system-ui, "PingFang SC", sans-serif';
-        ctx.fillText('✓ 已领', x + colW / 2, y + 58);
+      if (isChecked) {
+        drawIconLabel(ctx, {
+          icon: 'check',
+          text: '已领',
+          x: x + cellW / 2,
+          y: y + 63,
+          font: '900 11.5px system-ui, "PingFang SC", sans-serif',
+          textColor: '#059669',
+          iconColor: '#059669',
+          iconSize: 10.5,
+          gap: 3.5,
+          align: 'center',
+        });
+      } else if (isMakeup) {
+        this.ui.drawButton(ctx, {
+          id: 'signin_makeup',
+          rect: { x: x + 7, y: y + 50, w: cellW - 14, h: 25 },
+          label: '补签',
+          prefixIcon: 'video',
+          bgTop: '#8B5CF6',
+          bgBottom: '#6D28D9',
+          lipColor: '#4C1D95',
+          outlineColor: '#EDE9FE',
+          textColor: '#FFFFFF',
+          fontSize: 11,
+          radius: 8,
+          disabled: this.core.isAdBusy,
+          onClick: () => {
+            this.platform.playSound('click');
+            void this.core.makeupSigninWithAd();
+          },
+        });
+      } else if (isToday) {
+        roundRectPath(ctx, x + 12, y + 53, cellW - 24, 20, 10);
+        ctx.fillStyle = '#FDE68A';
+        ctx.fill();
+        ctx.fillStyle = '#92400E';
+        ctx.font = '900 10.5px system-ui, "PingFang SC", sans-serif';
+        ctx.fillText('今日可签', x + cellW / 2, y + 63);
+      } else if (isMissed) {
+        ctx.fillStyle = '#9CA3AF';
+        ctx.font = '700 10.5px system-ui, "PingFang SC", sans-serif';
+        ctx.fillText('已漏签', x + cellW / 2, y + 63);
       }
     });
+
+    // 当前称号说明栏：位于第 7 天卡片正下方 14px，彻底杜绝重叠
+    const infoY = cardY + 336;
+    roundRectPath(ctx, startX, infoY, gridW, 28, 14);
+    ctx.fillStyle = '#FEF3C7';
+    ctx.fill();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(217, 119, 6, 0.35)';
+    ctx.stroke();
 
     drawFittedText(
       ctx,
       `当前称号：${this.core.getActiveTitle().name} · 签到解锁外观/称号`,
       cx,
-      cardY + 316,
-      cardW - 40,
-      '600 10.5px system-ui, "PingFang SC", sans-serif',
+      infoY + 14,
+      gridW - 20,
+      '700 11px system-ui, "PingFang SC", sans-serif',
       '#92400E',
       'center',
     );
 
-    const claimed = this.core.signinState.claimedToday;
-    const btnW = 126;
-    const btnH = 42;
-    const btnY = cardY + cardH - 58;
-
-    if (this.core.canSigninMakeup()) {
-      this.ui.drawButton(ctx, {
-        id: 'signin_makeup',
-        rect: { x: cx - 100, y: cardY + 338, w: 200, h: 30 },
-        label: '看广告补签昨天',
-        bgTop: '#A78BFA',
-        bgBottom: '#7C3AED',
-        lipColor: '#4C1D95',
-        outlineColor: '#EDE9FE',
-        textColor: '#FFFFFF',
-        fontSize: 11,
-        radius: 10,
-        disabled: this.core.isAdBusy,
-        onClick: () => {
-          this.platform.playSound('click');
-          void this.core.makeupSigninWithAd();
-        },
-      });
-    }
+    const btnW = 138;
+    const btnH = 44;
+    const btnY = cardY + 382;
 
     this.ui.drawButton(ctx, {
       id: 'signin_close',
-      rect: { x: cardX + 22, y: btnY, w: btnW, h: btnH },
+      rect: { x: startX, y: btnY, w: btnW, h: btnH },
       label: '关闭',
       bgTop: '#94A3B8',
       bgBottom: '#475569',
@@ -6524,7 +6820,7 @@ export class GameRenderer {
 
     this.ui.drawButton(ctx, {
       id: 'signin_claim',
-      rect: { x: cardX + cardW - 22 - btnW, y: btnY, w: btnW, h: btnH },
+      rect: { x: startX + gridW - btnW, y: btnY, w: btnW, h: btnH },
       label: claimed ? '今日已签' : '立即签到',
       bgTop: claimed ? '#9CA3AF' : '#F59E0B',
       bgBottom: claimed ? '#6B7280' : '#D97706',

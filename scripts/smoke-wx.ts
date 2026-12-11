@@ -1986,9 +1986,21 @@ console.log('\n[6] 趣味工坊：热门挑战码榜单');
 
 
   const makeupCore = new GameCore(adapter);
-  makeupCore.signinState.lastCheckDate = '2000-01-01';
-  makeupCore.signinState.claimedToday = false;
-  check(makeupCore.canSigninMakeup(), '断签后可以看广告补签昨天');
+  const twoDaysAgoDate = new Date(Date.now() - 2 * 86_400_000);
+  const twoDaysAgoKey = `${twoDaysAgoDate.getFullYear()}-${`${twoDaysAgoDate.getMonth() + 1}`.padStart(2, '0')}-${`${twoDaysAgoDate.getDate()}`.padStart(2, '0')}`;
+  makeupCore.signinState = {
+    date: twoDaysAgoKey,
+    streakDays: 1,
+    lastCheckDate: twoDaysAgoKey,
+    claimedToday: true,
+    totalSignins: 1,
+    cycleCheckedDays: [1],
+    cycleTodayDay: 1,
+  };
+  check(
+    makeupCore.canSigninMakeup() && makeupCore.getSigninMakeupDay() === 2,
+    '断签 1 天后（前天签第 1 天、昨天漏签）第 2 天卡片可看广告补签',
+  );
 
   adapter.destroy();
 }
@@ -2687,6 +2699,120 @@ console.log('\n[7] 每周主题挑战 + 周榜');
   check(
     skinUiCore.state === 'DAILY_SIGNIN' && skinUiCore.previousState === 'CATALOG',
     '外观页「去签到」打开签到弹窗（关闭后回到外观页）',
+  );
+
+  // 断签 1 天场景：第 1 天已签 -> 第 2 天漏签（卡片内补签按钮） -> 第 3 天今日可签
+  const twoDaysAgo = new Date(now.getTime() - 2 * 86_400_000);
+  const twoDaysAgoStr = fmtDay(twoDaysAgo);
+  const missedCore = new GameCore(adapter);
+  missedCore.unlockedPizzaSkins = { classic: true, cheese: false, spicy: false, veggie: false };
+  missedCore.unlockedTitleIds = ['steady'];
+  missedCore.signinState = {
+    date: twoDaysAgoStr,
+    streakDays: 1,
+    lastCheckDate: twoDaysAgoStr,
+    claimedToday: true,
+    totalSignins: 1,
+    cycleCheckedDays: [1],
+    cycleTodayDay: 1,
+  };
+  const missedCal = missedCore.getSigninCalendarView();
+  check(
+    missedCal.days[0].status === 'checked' &&
+      missedCal.days[1].status === 'makeup' &&
+      missedCal.days[2].status === 'today' &&
+      missedCal.makeupDay === 2 &&
+      missedCal.todayDay === 3 &&
+      missedCal.brokenStreak === 1,
+    '第 1 天已签、第 2 天漏签、第 3 天进入：显示第 1 天已领、第 2 天可补签、第 3 天今日可签',
+    JSON.stringify(missedCal.days.slice(0, 3)),
+  );
+
+  // 渲染校验：补签按钮画在第 2 天卡片内（而不是弹窗底部）
+  missedCore.openSigninModal();
+  const missedRenderer = new GameRenderer(adapter, missedCore, new ResourceManager(adapter));
+  missedRenderer.render();
+  const modalButtons = (
+    missedRenderer.ui as unknown as {
+      buttons: Array<{
+        id: string;
+        label: string;
+        prefixIcon?: string;
+        rect: { x: number; y: number; w: number; h: number };
+      }>;
+    }
+  ).buttons;
+  const makeupBtn = modalButtons.find((b) => b.id === 'signin_makeup');
+  const claimBtn = modalButtons.find((b) => b.id === 'signin_claim');
+  check(
+    Boolean(makeupBtn && claimBtn) &&
+      (makeupBtn?.rect.y ?? 999) < 300 &&
+      (makeupBtn?.rect.w ?? 999) <= 92 &&
+      (claimBtn?.rect.y ?? 0) > 450,
+    '补签按钮嵌入在第 2 天卡片内部，不占用底部按钮区域',
+    `makeup=${JSON.stringify(makeupBtn?.rect)}, claim=${JSON.stringify(claimBtn?.rect)}`,
+  );
+  check(
+    makeupBtn?.prefixIcon === 'video' && makeupBtn?.label === '补签',
+    '补签按钮使用程序化矢量视频图标（无 ▶/emoji 字符）',
+    `prefixIcon=${makeupBtn?.prefixIcon}, label=${makeupBtn?.label}`,
+  );
+
+  // 先签第 3 天（领三日称号），第 2 天仍保留补签入口；再看广告补签第 2 天（解锁芝士外观并恢复连续 3 天）
+  const origShowRewarded = adapter.showRewardedAd.bind(adapter);
+  (adapter as unknown as { showRewardedAd: () => Promise<'rewarded'> }).showRewardedAd = async () => 'rewarded';
+  const day3Claimed = missedCore.claimSigninReward();
+  const afterDay3Cal = missedCore.getSigninCalendarView();
+  check(
+    day3Claimed &&
+      afterDay3Cal.days[0].status === 'checked' &&
+      afterDay3Cal.days[1].status === 'makeup' &&
+      afterDay3Cal.days[2].status === 'checked' &&
+      missedCore.unlockedTitleIds.includes('three') &&
+      missedCore.canSigninMakeup(),
+    '先签第 3 天解锁三日称号，第 2 天仍保留卡片内补签',
+    JSON.stringify(afterDay3Cal.days.slice(0, 3)),
+  );
+  const makeupDone = await missedCore.makeupSigninWithAd();
+  const afterMakeupCal = missedCore.getSigninCalendarView();
+  check(
+    makeupDone &&
+      afterMakeupCal.days[0].status === 'checked' &&
+      afterMakeupCal.days[1].status === 'checked' &&
+      afterMakeupCal.days[2].status === 'checked' &&
+      missedCore.signinState.streakDays === 3 &&
+      missedCore.signinState.totalSignins === 3 &&
+      missedCore.unlockedPizzaSkins.cheese &&
+      !missedCore.canSigninMakeup(),
+    '补签第 2 天后解锁芝士外观，连续签到无缝恢复至 3 天',
+    `streak=${missedCore.signinState.streakDays}, total=${missedCore.signinState.totalSignins}`,
+  );
+
+  // 重载 GameCore 校验 makeupDate 与 cycleCheckedDays 持久化，同日不再出现补签
+  const reloadedSigninCore = new GameCore(adapter);
+  check(
+    reloadedSigninCore.signinState.streakDays === 3 &&
+      reloadedSigninCore.signinState.makeupDate === fmtDay(now) &&
+      !reloadedSigninCore.canSigninMakeup(),
+    '重载 GameCore 后补签记录与连续 3 天状态持久化恢复',
+    JSON.stringify(reloadedSigninCore.signinState),
+  );
+  (adapter as unknown as { showRewardedAd: typeof origShowRewarded }).showRewardedAd = origShowRewarded;
+
+  // 选关地图自动定位到当前进度页：通关前 11 关后，打开选关页应自动落在第 12 关所在的第 3 页（index=2）
+  const stageFocusCore = new GameCore(adapter);
+  for (let id = 1; id <= 11; id++) {
+    stageFocusCore.stageProgress[id] = { unlocked: true, stars: 2, bestScore: 800, bestHeight: 12 };
+  }
+  stageFocusCore.stageProgress[12] = { unlocked: true, stars: 0, bestScore: 0, bestHeight: 0 };
+  stageFocusCore.stageSelectPage = 0;
+  stageFocusCore.activeStage = null;
+  stageFocusCore.titlePreviewStageId = null;
+  stageFocusCore.openStageSelect();
+  check(
+    stageFocusCore.getContinueStage().id === 12 && stageFocusCore.stageSelectPage === 2,
+    '通关前 11 关后打开选关页自动定位到第 12 关所在页（第 3 页）',
+    `continue=${stageFocusCore.getContinueStage().id}, page=${stageFocusCore.stageSelectPage}`,
   );
 
   // W1：首局结算的明日订单预告

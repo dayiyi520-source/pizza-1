@@ -277,6 +277,47 @@ export interface DailySigninState {
   totalSignins: number;
   /** 最近一次看广告补签的日期（本地日期）。 */
   makeupDate?: string;
+  /** 当前 7 天周期已签到的格子（1..7），断签 1 天时保留前序已签状态。 */
+  cycleCheckedDays?: number[];
+  /** 当前 7 天周期昨日漏签、可看广告补签的格子（1..7）。 */
+  cycleMissedDay?: number;
+  /** 今天在 7 天周期中对应的格子（1..7）；昨日漏签第 7 天时暂为 0（补完或开新周期后为 1）。 */
+  cycleTodayDay?: number;
+  /** 断签前的连续天数；用于今日补签昨天后无缝恢复连续天数。 */
+  brokenStreak?: number;
+}
+
+export type SigninDaySlotStatus = 'checked' | 'makeup' | 'today' | 'missed' | 'future';
+
+export interface SigninCalendarView {
+  days: Array<{ day: number; label: string; status: SigninDaySlotStatus }>;
+  makeupDay: number | null;
+  todayDay: number;
+  canClaimToday: boolean;
+  brokenStreak: number;
+}
+
+export const SIGNIN_DAY_DEFS: ReadonlyArray<{ day: number; label: string }> = [
+  { day: 1, label: '称号·稳塔' },
+  { day: 2, label: '芝士外观' },
+  { day: 3, label: '称号·三日' },
+  { day: 4, label: '火辣外观' },
+  { day: 5, label: '称号·火候' },
+  { day: 6, label: '蔬菜外观' },
+  { day: 7, label: '称号·七日' },
+];
+
+function parseDateKeyUtc(key: string): number | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key);
+  if (!m) return null;
+  return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+}
+
+function diffDateKeys(fromKey: string, toKey: string): number {
+  const a = parseDateKeyUtc(fromKey);
+  const b = parseDateKeyUtc(toKey);
+  if (a === null || b === null) return 999;
+  return Math.round((b - a) / 86_400_000);
 }
 
 export interface PizzaSkinMeta extends PizzaSkinPaint {
@@ -1605,19 +1646,66 @@ export class GameCore {
         const streak = Math.max(0, Math.floor(Number(parsed.streakDays) || 0));
         const last = typeof parsed.lastCheckDate === 'string' ? parsed.lastCheckDate : '';
         const total = Math.max(0, Math.floor(Number(parsed.totalSignins) || 0));
+        const makeupDate = typeof parsed.makeupDate === 'string' && parsed.makeupDate ? parsed.makeupDate : undefined;
+        const checked = Array.isArray(parsed.cycleCheckedDays)
+          ? Array.from(
+              new Set(
+                parsed.cycleCheckedDays
+                  .map((n) => Math.floor(Number(n)))
+                  .filter((n) => n >= 1 && n <= 7),
+              ),
+            ).sort((a, b) => a - b)
+          : undefined;
+        const missed =
+          typeof parsed.cycleMissedDay === 'number' &&
+          parsed.cycleMissedDay >= 1 &&
+          parsed.cycleMissedDay <= 7
+            ? Math.floor(parsed.cycleMissedDay)
+            : undefined;
+        const todayDay =
+          typeof parsed.cycleTodayDay === 'number' &&
+          parsed.cycleTodayDay >= 0 &&
+          parsed.cycleTodayDay <= 7
+            ? Math.floor(parsed.cycleTodayDay)
+            : undefined;
+        const broken =
+          typeof parsed.brokenStreak === 'number' && parsed.brokenStreak > 0
+            ? Math.floor(parsed.brokenStreak)
+            : undefined;
         this.signinState = {
           date: d,
           streakDays: streak,
           lastCheckDate: last,
           claimedToday: last === today,
           totalSignins: total,
+          makeupDate,
+          cycleCheckedDays: checked,
+          cycleMissedDay: missed,
+          cycleTodayDay: todayDay,
+          brokenStreak: broken,
         };
         this.ensureSigninDate();
       } catch {
-        this.signinState = { date: today, streakDays: 0, lastCheckDate: '', claimedToday: false, totalSignins: 0 };
+        this.signinState = {
+          date: today,
+          streakDays: 0,
+          lastCheckDate: '',
+          claimedToday: false,
+          totalSignins: 0,
+          cycleCheckedDays: [],
+          cycleTodayDay: 1,
+        };
       }
     } else {
-      this.signinState = { date: today, streakDays: 0, lastCheckDate: '', claimedToday: false, totalSignins: 0 };
+      this.signinState = {
+        date: today,
+        streakDays: 0,
+        lastCheckDate: '',
+        claimedToday: false,
+        totalSignins: 0,
+        cycleCheckedDays: [],
+        cycleTodayDay: 1,
+      };
     }
   }
 
@@ -1659,22 +1747,126 @@ export class GameCore {
     this.platform.saveData(STORAGE_LAB_DAILY_KEY, JSON.stringify(this.labDaily));
   }
 
+  private buildRangeDays(count: number): number[] {
+    const out: number[] = [];
+    for (let i = 1; i <= count; i++) out.push(i);
+    return out;
+  }
+
   public ensureSigninDate(): void {
     const today = this.todayKey();
-    if (this.signinState.date === today) return;
-    const last = this.signinState.lastCheckDate;
-    if (last) {
-      const lastDate = new Date(last);
-      const curDate = new Date(today);
-      const diffDays = Math.round((curDate.getTime() - lastDate.getTime()) / 86400000);
-      if (diffDays > 1) {
-        this.signinState.streakDays = 0;
+    const s = this.signinState;
+
+    if (s.date === today) {
+      if (!Array.isArray(s.cycleCheckedDays) || s.cycleTodayDay === undefined) {
+        const last = s.lastCheckDate;
+        const diff = last ? diffDateKeys(last, today) : 999;
+        if (s.claimedToday || last === today) {
+          const pos = s.streakDays > 0 ? ((s.streakDays - 1) % 7) + 1 : 1;
+          s.cycleCheckedDays = this.buildRangeDays(pos);
+          s.cycleTodayDay = pos;
+          s.cycleMissedDay = undefined;
+          s.claimedToday = true;
+        } else if (last && diff === 1 && s.streakDays > 0) {
+          const prevPos = s.streakDays % 7;
+          s.cycleCheckedDays = this.buildRangeDays(prevPos);
+          s.cycleTodayDay = prevPos + 1;
+          s.cycleMissedDay = undefined;
+        } else if (last && diff === 2 && (s.streakDays > 0 || (s.brokenStreak ?? 0) > 0)) {
+          const baseStreak = s.brokenStreak && s.brokenStreak > 0 ? s.brokenStreak : s.streakDays;
+          const prevPos = baseStreak % 7;
+          s.brokenStreak = baseStreak;
+          s.streakDays = 0;
+          s.cycleCheckedDays = this.buildRangeDays(prevPos);
+          if (prevPos === 6) {
+            s.cycleMissedDay = 7;
+            s.cycleTodayDay = 0;
+          } else {
+            s.cycleMissedDay = prevPos + 1;
+            s.cycleTodayDay = prevPos + 2;
+          }
+        } else {
+          s.cycleCheckedDays = [];
+          s.cycleTodayDay = 1;
+          s.cycleMissedDay = undefined;
+        }
+      }
+      return;
+    }
+
+    const last = s.lastCheckDate;
+    const diffDays = last ? diffDateKeys(last, today) : 999;
+    const prevChecked = Array.isArray(s.cycleCheckedDays)
+      ? s.cycleCheckedDays.filter((n) => n >= 1 && n <= 7)
+      : s.streakDays > 0
+        ? this.buildRangeDays(((s.streakDays - 1) % 7) + 1)
+        : [];
+    const prevLastSlot =
+      prevChecked.length > 0
+        ? Math.max(...prevChecked)
+        : s.streakDays > 0
+          ? ((s.streakDays - 1) % 7) + 1
+          : 0;
+
+    if (!last || diffDays <= 0) {
+      s.claimedToday = last === today;
+      if (!last) {
+        s.streakDays = 0;
+        s.brokenStreak = undefined;
+        s.cycleCheckedDays = [];
+        s.cycleMissedDay = undefined;
+        s.cycleTodayDay = 1;
+      }
+    } else if (diffDays === 1) {
+      // 昨天正常签过（或已补签接上）：延续当前 7 天周期
+      s.claimedToday = false;
+      s.brokenStreak = undefined;
+      s.cycleMissedDay = undefined;
+      if (prevLastSlot >= 7 || (s.streakDays > 0 && s.streakDays % 7 === 0)) {
+        s.cycleCheckedDays = [];
+        s.cycleTodayDay = 1;
+      } else {
+        s.cycleCheckedDays = prevChecked.length > 0 ? prevChecked : this.buildRangeDays(prevLastSlot);
+        s.cycleTodayDay = prevLastSlot + 1;
+      }
+    } else if (diffDays === 2) {
+      // 断签 1 天（昨天漏签、前天签过）：保留已签天数，昨天格子标「补签」，今天为后一格
+      const baseStreak = s.streakDays > 0 ? s.streakDays : (s.brokenStreak ?? 0);
+      s.claimedToday = false;
+      if (baseStreak > 0) {
+        s.brokenStreak = baseStreak;
+        s.streakDays = 0;
+        if (prevLastSlot >= 7 || baseStreak % 7 === 0) {
+          s.cycleCheckedDays = [];
+          s.cycleMissedDay = 1;
+          s.cycleTodayDay = 2;
+        } else if (prevLastSlot === 6) {
+          s.cycleCheckedDays = prevChecked.length > 0 ? prevChecked : this.buildRangeDays(6);
+          s.cycleMissedDay = 7;
+          s.cycleTodayDay = 0;
+        } else {
+          s.cycleCheckedDays = prevChecked.length > 0 ? prevChecked : this.buildRangeDays(prevLastSlot);
+          s.cycleMissedDay = prevLastSlot + 1;
+          s.cycleTodayDay = prevLastSlot + 2;
+        }
+      } else {
+        s.streakDays = 0;
+        s.brokenStreak = undefined;
+        s.cycleCheckedDays = [];
+        s.cycleMissedDay = undefined;
+        s.cycleTodayDay = 1;
       }
     } else {
-      this.signinState.streakDays = 0;
+      // 断签 2 天及以上：无法单次补签衔接，重置为新周期第 1 天（累计天数与已解锁奖励不变）
+      s.streakDays = 0;
+      s.brokenStreak = undefined;
+      s.claimedToday = false;
+      s.cycleCheckedDays = [];
+      s.cycleMissedDay = undefined;
+      s.cycleTodayDay = 1;
     }
-    this.signinState.date = today;
-    this.signinState.claimedToday = this.signinState.lastCheckDate === today;
+
+    s.date = today;
     this.saveSigninState();
   }
 
@@ -1682,20 +1874,81 @@ export class GameCore {
     this.platform.saveData(STORAGE_SIGNIN_KEY, JSON.stringify(this.signinState));
   }
 
-  /** 昨天断签且今天还没签时，允许看广告补签一次。 */
-  public canSigninMakeup(): boolean {
+  /** 当前可补签的格子编号（1..7），不可补签时返回 null。 */
+  public getSigninMakeupDay(): number | null {
     this.ensureSigninDate();
     const today = this.todayKey();
-    const yesterday = this.yesterdayKey();
-    if (!this.signinState.lastCheckDate) return false;
-    if (this.signinState.claimedToday) return false;
-    if (this.signinState.makeupDate === today) return false;
-    return this.signinState.lastCheckDate !== today && this.signinState.lastCheckDate !== yesterday;
+    if (this.signinState.makeupDate === today) return null;
+    const missed = this.signinState.cycleMissedDay;
+    if (typeof missed === 'number' && missed >= 1 && missed <= 7) {
+      return missed;
+    }
+    return null;
   }
 
-  /** 看广告补签昨天：恢复连续签到 +1、累计 +1；今天的签到仍可继续。 */
+  /** 昨天漏签时，允许在对应天的卡片上看广告补签一次。 */
+  public canSigninMakeup(): boolean {
+    return this.getSigninMakeupDay() !== null;
+  }
+
+  /** 供签到弹窗渲染与测试使用的 7 天格子状态视图。 */
+  public getSigninCalendarView(): SigninCalendarView {
+    this.ensureSigninDate();
+    const s = this.signinState;
+    const checkedSet = new Set(s.cycleCheckedDays ?? []);
+    const makeupDay = this.getSigninMakeupDay();
+    const todayDay = s.cycleTodayDay ?? 1;
+    const days = SIGNIN_DAY_DEFS.map((item) => {
+      let status: SigninDaySlotStatus;
+      if (checkedSet.has(item.day)) {
+        status = 'checked';
+      } else if (makeupDay === item.day) {
+        status = 'makeup';
+      } else if (!s.claimedToday && todayDay === item.day) {
+        status = 'today';
+      } else if (item.day < (todayDay > 0 ? todayDay : 8) && checkedSet.size > 0) {
+        status = 'missed';
+      } else {
+        status = 'future';
+      }
+      return { day: item.day, label: item.label, status };
+    });
+    return {
+      days,
+      makeupDay,
+      todayDay,
+      canClaimToday: !s.claimedToday,
+      brokenStreak: s.brokenStreak ?? 0,
+    };
+  }
+
+  private grantSigninDayReward(rewardDay: number): string {
+    const skinMap: Record<number, string> = { 2: 'cheese', 4: 'spicy', 6: 'veggie' };
+    const skinId = skinMap[rewardDay];
+    if (skinId) {
+      const skin = PIZZA_SKINS.find((sk) => sk.id === skinId);
+      if (skin && !this.unlockedPizzaSkins[skinId]) {
+        this.unlockedPizzaSkins[skinId] = true;
+        this.platform.saveData(STORAGE_PIZZA_SKINS_KEY, JSON.stringify(this.unlockedPizzaSkins));
+        this.selectPizzaSkin(skinId);
+        this.showToast(`签到奖励：解锁外观「${skin.name}」！`, 3.0);
+      }
+      return `skin_${skinId}`;
+    }
+    const title = PIZZA_TITLES.find((t) => t.rewardDay === rewardDay);
+    if (title) {
+      if (this.unlockTitle(title.id)) {
+        this.showToast(`签到奖励：获得主厨称号「${title.name}」！`, 3.0);
+      }
+      return `title_${title.id}`;
+    }
+    return 'none';
+  }
+
+  /** 看广告补签昨天：把漏签那格补成已签、发放对应天奖励并恢复连续签到；今日签到仍可照常进行。 */
   public async makeupSigninWithAd(): Promise<boolean> {
-    if (!this.canSigninMakeup() || this.isAdBusy) return false;
+    const makeupDay = this.getSigninMakeupDay();
+    if (makeupDay === null || this.isAdBusy) return false;
     this.isAdBusy = true;
     this.trackEvent('ad_request', { placement: 'signin_makeup', mode: this.state });
     const result = await this.platform.showRewardedAd('signin_makeup', '看广告补签昨天 · 恢复连续签到');
@@ -1706,16 +1959,38 @@ export class GameCore {
       return false;
     }
     const today = this.todayKey();
-    this.signinState.lastCheckDate = this.yesterdayKey();
-    this.signinState.streakDays = Math.max(1, this.signinState.streakDays + 1);
-    this.signinState.totalSignins = (this.signinState.totalSignins || 0) + 1;
-    this.signinState.makeupDate = today;
+    const s = this.signinState;
+    const prevChecked = new Set(s.cycleCheckedDays ?? []);
+    prevChecked.add(makeupDay);
+    s.cycleCheckedDays = Array.from(prevChecked).sort((a, b) => a - b);
+    s.cycleMissedDay = undefined;
+    s.makeupDate = today;
+    s.totalSignins = (s.totalSignins || 0) + 1;
+
+    const restoredBase = s.brokenStreak && s.brokenStreak > 0 ? s.brokenStreak : s.streakDays;
+    if (s.claimedToday) {
+      // 今天已经先签了：把前序连签 + 昨日补签 + 今日签到无缝接上
+      s.streakDays = restoredBase + 2;
+    } else {
+      s.lastCheckDate = this.yesterdayKey();
+      s.streakDays = restoredBase + 1;
+    }
+    s.brokenStreak = undefined;
+
+    const reward = this.grantSigninDayReward(makeupDay);
     this.saveSigninState();
     this.trackEvent('signin_makeup', {
-      streak: this.signinState.streakDays,
-      total: this.signinState.totalSignins,
+      day: makeupDay,
+      streak: s.streakDays,
+      total: s.totalSignins,
+      reward,
     });
-    this.showToast('已补签昨天，连续签到已恢复；今天还可以继续签到', 3.2);
+    this.showToast(
+      s.claimedToday
+        ? `已补签第 ${makeupDay} 天，连续签到恢复至 ${s.streakDays} 天！`
+        : `已补签第 ${makeupDay} 天，连续签到已恢复；今天还可继续签到`,
+      3.2,
+    );
     return true;
   }
 
@@ -1731,40 +2006,42 @@ export class GameCore {
 
   public claimSigninReward(): boolean {
     this.ensureSigninDate();
-    if (this.signinState.claimedToday) return false;
+    const s = this.signinState;
+    if (s.claimedToday) return false;
     const today = this.todayKey();
-    this.signinState.lastCheckDate = today;
-    this.signinState.claimedToday = true;
-    this.signinState.streakDays = (this.signinState.streakDays || 0) + 1;
-    this.signinState.totalSignins = (this.signinState.totalSignins || 0) + 1;
+    const startingFreshAfterMissedDay7 = (s.cycleTodayDay ?? 1) === 0;
+    const rewardDay = startingFreshAfterMissedDay7 ? 1 : Math.max(1, Math.min(7, s.cycleTodayDay ?? 1));
 
-    const rewardDay = ((this.signinState.streakDays - 1) % 7) + 1;
+    s.lastCheckDate = today;
+    s.claimedToday = true;
+    s.totalSignins = (s.totalSignins || 0) + 1;
 
-    // 签到改为外观/称号奖励，不再发道具/风味，避免和每日订单叠加造成道具通胀。
-    let reward = 'none';
-    if (rewardDay === 2) {
-      reward = 'skin_cheese';
-      this.unlockPizzaSkin('cheese');
-    } else if (rewardDay === 4) {
-      reward = 'skin_spicy';
-      this.unlockPizzaSkin('spicy');
-    } else if (rewardDay === 6) {
-      reward = 'skin_veggie';
-      this.unlockPizzaSkin('veggie');
-    } else {
-      const title = PIZZA_TITLES.find((t) => t.rewardDay === rewardDay);
-      if (title) {
-        reward = `title_${title.id}`;
-        if (this.unlockTitle(title.id)) {
-          this.showToast(`签到奖励：获得主厨称号「${title.name}」！`, 3.0);
-        }
+    if (startingFreshAfterMissedDay7) {
+      // 昨日漏签了第 7 天但未补签直接开新周期，或刚补完第 7 天紧接着签今日第 1 天
+      if (s.cycleMissedDay === 7) {
+        s.cycleMissedDay = undefined;
+        s.brokenStreak = undefined;
+        s.streakDays = 1;
+      } else {
+        s.streakDays = (s.streakDays || 0) + 1;
       }
+      s.cycleCheckedDays = [1];
+      s.cycleTodayDay = 1;
+    } else {
+      s.streakDays = (s.streakDays || 0) + 1;
+      const checked = new Set(s.cycleCheckedDays ?? []);
+      checked.add(rewardDay);
+      s.cycleCheckedDays = Array.from(checked).sort((a, b) => a - b);
+      s.cycleTodayDay = rewardDay;
     }
+
+    // 签到只发外观/称号奖励，不发道具/风味，避免与每日订单叠加造成道具通胀。
+    const reward = this.grantSigninDayReward(rewardDay);
     this.saveSigninState();
     this.trackEvent('signin_claim', {
       day: rewardDay,
-      streak: this.signinState.streakDays,
-      total: this.signinState.totalSignins,
+      streak: s.streakDays,
+      total: s.totalSignins,
       reward,
     });
     return true;
@@ -2808,6 +3085,14 @@ export class GameCore {
   }
 
   public openStageSelect(): void {
+    if (this.state !== 'CHAPTER_STORY') {
+      const focusStage = this.activeStage ?? this.getTitlePreviewStage();
+      const totalPages = Math.ceil(CAMPAIGN_STAGES.length / 4);
+      this.stageSelectPage = Math.max(
+        0,
+        Math.min(totalPages - 1, Math.floor((focusStage.id - 1) / 4)),
+      );
+    }
     this.previousState = this.state;
     this.state = 'STAGE_SELECT';
   }
@@ -4389,7 +4674,7 @@ export class GameCore {
       if (this.wobbleDanger > 0.65 && this.stabilizeTimer <= 0) {
         this.triggerStage1Tip(
           'tilt_warn',
-          '⚠️ 塔身倾斜警告',
+          '塔身倾斜警告',
           '向反方向或中心稳稳落盘，即可拉回倾斜高塔！',
           '#FCA5A5',
           4.2,
@@ -4501,7 +4786,7 @@ export class GameCore {
       this.spawnActiveGlazeRing(3.8);
       this.triggerStage1Tip(
         'glaze_spawn',
-        '◎ 触发「金色糖霜环」！',
+        '触发「金色糖霜环」！',
         '控制披萨穿过收缩金环，可获 +75~+150 快速奖励分！',
         '#FEF08A',
         4.6,
@@ -4639,7 +4924,7 @@ export class GameCore {
           );
           this.triggerStage1Tip(
             'glaze_hit',
-            '⚡ 成功穿过糖霜环！',
+            '成功穿过糖霜环！',
             '金环缩得越小奖励越高，最高可达 +150 分！',
             '#34D399',
             4.5,
@@ -4862,13 +5147,13 @@ export class GameCore {
       }
       this.stabilizeTimer = this.stabilizeDuration;
       anchorBonus = this.honeyRushActive ? 100 : 50;
-      specialTag = `⚓ 稳固塔身 +${anchorBonus}`;
+      specialTag = `稳固塔身 +${anchorBonus}`;
       this.platform.playSound('anchor');
       this.spawnRing(impactX, screenY, 118, '#67E8F9', 4.5);
       this.spawnBurst(impactX, screenY, '#67E8F9', 16, 'star');
       this.triggerStage1Tip(
         'anchor_landed',
-        '⚓ 触发「锚定稳塔」特效！',
+        '触发「锚定稳塔」特效！',
         '第5块锚定披萨已扶正高塔，开启 4.5 秒防倒护盾！',
         '#67E8F9',
         4.8,
@@ -4882,7 +5167,7 @@ export class GameCore {
       this.spawnBurst(impactX, screenY, '#FEF08A', 12, 'cheese');
       this.triggerStage1Tip(
         'special_sticky',
-        '🧀 触发「特浓芝士」特效！',
+        '触发「特浓芝士」特效！',
         '芝士黏合减缓滑动并抚平摇晃，更易稳固塔身！',
         '#FEF08A',
         4.6,
@@ -4892,7 +5177,7 @@ export class GameCore {
       this.platform.playSound('special');
       this.triggerStage1Tip(
         'special_heavy',
-        '🥩 触发「双层肉皇」特效！',
+        '触发「双层肉皇」特效！',
         '1.45 倍沉稳分量压阵，能有效拉住偏斜高塔！',
         '#FDBA74',
         4.6,
@@ -4902,7 +5187,7 @@ export class GameCore {
       this.platform.playSound('special');
       this.triggerStage1Tip(
         'special_crispy',
-        '✨ 触发「轻盈薄脆」特效！',
+        '触发「轻盈薄脆」特效！',
         '薄脆口感带来 1.8 倍高分暴击，注意风向微操！',
         '#FDE047',
         4.6,
@@ -4978,7 +5263,7 @@ export class GameCore {
       if (this.stack.length === 1) {
         this.triggerStage1Tip(
           'first_perfect',
-          '🎯 完美居中落盘！',
+          '完美居中落盘！',
           '连续 3 次完美即可激活「双倍蜂蜜冲刺」得分 ×2！',
           '#FDE047',
           4.4,
@@ -4986,7 +5271,7 @@ export class GameCore {
       } else if (this.perfectStreak === 2) {
         this.triggerStage1Tip(
           'combo_2',
-          '🔥 再完美居中 1 次触发双倍！',
+          '再完美居中 1 次触发双倍！',
           '下块继续稳稳居中，即可激活「双倍蜂蜜冲刺」！',
           '#FDE047',
           4.2,
@@ -4994,7 +5279,7 @@ export class GameCore {
       } else if (this.honeyRushActive) {
         this.triggerStage1Tip(
           'honey_rush',
-          '🍯 触发「双倍蜂蜜冲刺」！',
+          '触发「双倍蜂蜜冲刺」！',
           '3连完美达成！期间所有落盘与机制加分全部 ×2！',
           '#FACC15',
           4.6,
@@ -5029,7 +5314,7 @@ export class GameCore {
       if (this.stack.length === 1) {
         this.triggerStage1Tip(
           'first_offset',
-          '👍 稳稳落盘！',
+          '稳稳落盘！',
           '尽量贴近中心白色光圈，可触发高分「完美」连击！',
           '#6EE7B7',
           4.4,
@@ -5075,7 +5360,7 @@ export class GameCore {
       if (this.stack.length === 1) {
         this.triggerStage1Tip(
           'first_offset',
-          '⚖️ 偏心落盘提醒',
+          '偏心落盘提醒',
           '披萨偏离中心会让塔身晃动，下一块尽量落回中央白圈！',
           '#FDBA74',
           4.4,
@@ -5109,7 +5394,7 @@ export class GameCore {
       this.addFloatingText(
         impactX,
         Math.max(120, screenY - 32),
-        `🔥 ${this.combo} 连击!`,
+        `${this.combo} 连击!`,
         comboTag,
         comboColor,
         1.25 + Math.min(0.4, this.combo * 0.05),
@@ -5153,7 +5438,7 @@ export class GameCore {
     if (this.nextFlavorIndex === ANCHOR_FLAVOR_INDEX) {
       this.triggerStage1Tip(
         'anchor_incoming',
-        '⚓ 第 5 块「锚定披萨」登场！',
+        '第 5 块「锚定披萨」登场！',
         '接住它能扶正倾斜的高塔并开启防倒护盾！',
         '#67E8F9',
         4.6,
@@ -5744,8 +6029,8 @@ export class GameCore {
           };
           this.showToast(
             this.lastOrderClaimWasFirst
-              ? `🎉 首单达成！获得安全护盾 ×2`
-              : `🎉 今日订单达成！获得随机道具：${itemNames[item]} ×1`,
+              ? `首单达成！获得安全护盾 ×2`
+              : `今日订单达成！获得随机道具：${itemNames[item]} ×1`,
             4.0,
           );
         }
